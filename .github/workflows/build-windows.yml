@@ -1,0 +1,107 @@
+name: Build & Release (Windows & Linux)
+
+on:
+  push:
+    branches: [main, master]
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release 태그 입력 시 GitHub Releases에 자동 배포 (예: v0.1.0, 비우면 Artifact만 빌드)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt6 runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxcb-cursor0 libxcb-xinerama0 libxkbcommon0 libdbus-1-3
+      - name: Install PySide6 & PyInstaller
+        run: python -m pip install --upgrade pip PySide6-Essentials pyinstaller
+      - name: Run unit tests (Linux)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+      - name: Build Linux binary
+        run: |
+          umask 022
+          chmod +x tools/linux/platform-tools/adb tools/linux/platform-tools/fastboot tools/linux/qdl/qdl || true
+          pyinstaller --clean --noconfirm bootloader_mod.spec
+      - name: Smoke check CLI help (Linux)
+        run: ./dist/BootloaderMod --help
+      - name: Prepare Linux release asset
+        run: cp dist/BootloaderMod dist/BootloaderMod-linux-x64
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BootloaderMod-linux-x64
+          path: |
+            dist/BootloaderMod-linux-x64
+            README.md
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PySide6 & PyInstaller
+        run: python -m pip install --upgrade pip PySide6-Essentials pyinstaller
+      - name: Run unit tests (Windows)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+      - name: Build BootloaderMod.exe
+        run: pyinstaller --clean --noconfirm bootloader_mod.spec
+      - name: Smoke check CLI help (Windows)
+        run: .\dist\BootloaderMod.exe --help
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BootloaderMod-windows-x64
+          path: |
+            dist/BootloaderMod.exe
+            README.md
+
+  release:
+    needs: [build-linux, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ inputs.release_tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "BootloaderMod ${{ steps.meta.outputs.tag }}"
+          generate_release_notes: true
+          files: |
+            release_assets/BootloaderMod.exe
+            release_assets/BootloaderMod-linux-x64

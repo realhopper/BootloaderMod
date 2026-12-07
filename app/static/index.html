@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BootloaderMod — Lenovo TB371FC</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div>
+          <h1 id="app-title">BootloaderMod</h1>
+          <p class="subtitle">Lenovo Xiaoxin Pad Pro 12.7 (TB371FC) · Unlock &amp; Lock</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="dryrun-toggle" title="켜두면 실제 기기에 쓰지 않고 명령어 흐름만 시뮬레이션합니다">
+          <input type="checkbox" id="dryrun-checkbox" />
+          <span>시뮬레이션 (Dry-Run)</span>
+        </label>
+        <div id="device-pill" class="pill pill-off">미연결</div>
+        <button id="btn-probe" class="btn btn-secondary">기기 / 파일 새로고침</button>
+        <button id="btn-shutdown" class="btn btn-ghost">종료</button>
+      </div>
+    </header>
+
+    <section class="device-bar" id="device-bar">
+      <div class="kv"><span>모드</span><strong id="dev-mode">-</strong></div>
+      <div class="kv"><span>시리얼</span><strong id="dev-serial">-</strong></div>
+      <div class="kv"><span>모델 / 슬롯</span><strong id="dev-model">-</strong></div>
+      <div class="kv"><span>잠금 / 부트 상태</span><strong id="dev-lock">-</strong></div>
+      <div class="kv"><span>EDL 9008 포트</span><strong id="dev-edl">-</strong></div>
+      <div class="kv"><span>EDL 백엔드</span><strong id="cfg-backend">-</strong></div>
+    </section>
+
+    <section class="readiness-bar" id="readiness-bar">
+      <div class="readiness-meta">
+        <span><strong>실행 폴더 (파일 &amp; 백업 기준 경로):</strong> <code id="app-root-path">-</code></span>
+        <span class="readiness-hint">필요한 파일을 이 폴더 아래에 넣고 <strong>기기 / 파일 새로고침</strong>을 누르면 자동 인식됩니다.</span>
+      </div>
+      <div class="readiness-chips" id="readiness-chips"></div>
+    </section>
+
+    <div id="device-warnings" class="alert alert-danger hidden"></div>
+
+    <div class="main-grid">
+      <main class="workspace">
+        <nav class="tabs">
+          <button class="tab active" data-tab="unlock">Unlock</button>
+          <button class="tab" data-tab="relock">Lock</button>
+          <button class="tab" data-tab="settings">설정</button>
+        </nav>
+
+        <!-- UNLOCK PANEL -->
+        <section id="panel-unlock" class="panel active">
+          <div class="alert alert-info">
+            <strong>Unlock 전제 조건 및 안전 절차:</strong>
+            <br />1) <strong>본인 기기 전용 <code>sn.img</code></strong> 파일이 반드시 필요합니다. 실행 폴더 바로 아래(<code>sn.img</code>)에 두면 자동 인식되며, 1단계 백업 시 백업 세션에도 함께 보관됩니다.
+            <br />2) 언락 전 반드시 <strong>LUN 0~5 GPT, 28개 기기 고유 파티션(persist/devinfo/modemst 등), abl</strong>을 실행 폴더 내 <code>backups/</code>에 백업합니다. 언락 시 내부 데이터는 <strong>공장 초기화</strong>됩니다.
+          </div>
+
+          <div id="unlock-sn-banner" class="alert alert-warn">
+            <strong>sn.img 확인 중...</strong>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">1단계</span>
+              <div>
+                <h2>연결 기기 확인 및 필수 파티션 전체 백업</h2>
+                <p>ADB 연결 시 자동으로 EDL 9008 모드로 전환하며, 이미 9008 모드라면 바로 실행 폴더의 <code>backups/</code>에 백업을 시작합니다.</p>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>
+                EDL COM 포트 (선택, Windows 자동 감지 시 비워두세요)
+                <input type="text" id="unlock-edl-port" placeholder="예: COM9 (비우면 자동 감지)" />
+              </label>
+              <label>
+                활성 슬롯 (선택)
+                <select id="unlock-slot">
+                  <option value="">자동 감지</option>
+                  <option value="b">Slot B (_b)</option>
+                  <option value="a">Slot A (_a)</option>
+                </select>
+              </label>
+            </div>
+            <div class="card-actions">
+              <button id="btn-unlock-backup" class="btn btn-primary">1단계: 기기 확인 &amp; 전체 백업 시작</button>
+              <button id="btn-reboot-edl-1" class="btn btn-secondary">ADB → EDL 9008 재부팅</button>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">2단계</span>
+              <div>
+                <h2>부트로더 Unlock 실행 (sn.img 필수)</h2>
+                <p>개발자 옵션에서 <strong>OEM 잠금 해제</strong>를 켠 뒤 Fastboot 모드에서 기기 전용 <code>sn.img</code>를 플래싱합니다. 실행 폴더에 <code>sn.img</code>가 있으면 경로가 자동으로 채워집니다.</p>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>
+                완료된 백업 세션 확인
+                <select id="unlock-session-select"></select>
+              </label>
+              <label>
+                기기 전용 sn.img 파일 경로 (실행 폴더 sn.img 자동 감지)
+                <input type="text" id="unlock-sn-path" placeholder="실행 폴더에 sn.img를 두면 자동 인식됩니다" />
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="unlock-confirm-check" />
+              <span>1단계 파티션 백업을 완료했고, 언락 시 내부 데이터가 초기화됨을 확인했습니다.</span>
+            </label>
+            <div class="card-actions">
+              <button id="btn-unlock-execute" class="btn btn-danger">2단계: 부트로더 Unlock 실행</button>
+              <button id="btn-reboot-fb-1" class="btn btn-secondary">ADB → Fastboot 재부팅</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- RELOCK PANEL -->
+        <section id="panel-relock" class="panel">
+          <div class="alert alert-warn">
+            <strong>Relock 필수 조건:</strong> 반드시 <strong>100% 순정 서명 ZUI (<code>veritymode=enforcing</code>)</strong> 상태에서 진행하세요. 커스텀 롬·루팅·변조 vbmeta 상태에서 잠그면 부팅이 차단(<code>corrupt</code>)됩니다. 1단계에서 실기기 <code>abl</code>의 <code>proinfo</code> 호환성을 자동 검증합니다.
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">사전 선택</span>
+              <div>
+                <h2>사용할 백업 세션 선택</h2>
+                <p>Unlock 때 백업한 세션을 선택하면 해당 원본 LUN 0 GPT로 안전하게 작업·복원합니다. 기존 백업이 없으면 1단계에서 자동 생성합니다.</p>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>
+                백업 세션
+                <select id="relock-session-select"></select>
+              </label>
+              <label>
+                EDL COM 포트 (선택)
+                <input type="text" id="relock-edl-port" placeholder="예: COM9 (비우면 자동 감지)" />
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="relock-allow-digest" />
+              <span>순정 OTA 업데이트 등으로 <code>vbmeta.digest</code>가 백업 시점과 달라도 계속 진행</span>
+            </label>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">1단계</span>
+              <div>
+                <h2>실기기 ABL 검증 &amp; 임시 proinfo GPT 적용 (EDL 9008)</h2>
+                <p>실기기 <code>abl</code>의 <code>proinfo</code> 로직을 검증한 뒤, LUN 0의 미사용 <code>rawdump</code> 이름만 임시로 <code>proinfo</code>로 바꾼 GPT를 기록합니다.</p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-relock-prepare" class="btn btn-primary">1단계: ABL 검증 + 임시 GPT 적용</button>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">2단계</span>
+              <div>
+                <h2>공식 부트로더 잠금 실행 (Fastboot)</h2>
+                <p>EDL에서 <code>전원 + 볼륨 하(-)</code> 8~10초로 재부팅해 Fastboot(또는 ZUI ADB)로 들어온 뒤 실행하세요. 실행 후 태블릿 화면에서 <strong>LOCK THE BOOTLOADER</strong>를 승인합니다.</p>
+              </div>
+            </div>
+            <label class="checkbox-row">
+              <input type="checkbox" id="relock-confirm-check" />
+              <span>순정 ZUI 상태이며, 리락 시 내부 데이터가 공장 초기화됨을 확인했습니다.</span>
+            </label>
+            <div class="card-actions">
+              <button id="btn-relock-lock" class="btn btn-danger">2단계: fastboot flashing lock 실행</button>
+              <button id="btn-reboot-fb-2" class="btn btn-secondary">ADB → Fastboot 재부팅</button>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">3단계</span>
+              <div>
+                <h2>원본 LUN 0 GPT 복원 (EDL 9008)</h2>
+                <p>잠금·초기화 후 언락 경고가 사라진 것을 확인했다면, 전원을 끄고 <code>볼륨 상(+)</code> + USB로 9008에 진입해 백업해 둔 원본 GPT(<code>rawdump</code>)를 복원합니다.</p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-relock-restore" class="btn btn-primary">3단계: 원본 LUN 0 GPT 원복</button>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">4단계</span>
+              <div>
+                <h2>최종 잠금 상태 검증</h2>
+                <p>순정 ZUI 부팅 후 ADB 또는 Fastboot에서 <code>unlocked: no</code>, <code>verifiedbootstate: green</code>을 최종 확인합니다.</p>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button id="btn-verify" class="btn btn-success">4단계: 최종 잠금 상태 확인</button>
+              <button id="btn-fb-reboot" class="btn btn-secondary">Fastboot → 일반 재부팅</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS & BACKUPS PANEL -->
+        <section id="panel-settings" class="panel">
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">필수 파일</span>
+              <div>
+                <h2>실행 폴더 기준 필수 준비 파일 목록</h2>
+                <p>실행 파일(<code>BootloaderTestApp.exe</code> 또는 <code>run_app.py</code>)이 있는 폴더 아래에 아래 파일을 배치하면 별도 설정 없이 자동 인식됩니다.</p>
+              </div>
+            </div>
+            <div id="required-files-table" class="sessions-list"></div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">백업</span>
+              <div>
+                <h2>저장된 백업 세션 목록</h2>
+                <p>실행 폴더 아래 <code>backups/</code>에 저장된 Unlock·Relock 백업 세션입니다.</p>
+              </div>
+            </div>
+            <div id="sessions-table" class="sessions-list"></div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">검사</span>
+              <div>
+                <h2>오프라인 ABL 호환성 단독 검사</h2>
+                <p>새 ZUI OTA 펌웨어의 <code>abl.elf</code>가 <code>proinfo</code> 리락 방식을 지원하는지 미리 확인합니다.</p>
+              </div>
+            </div>
+            <div class="form-row">
+              <label class="full">
+                abl.elf / abl_b.bin 파일 경로
+                <input type="text" id="check-abl-path" placeholder="예: C:\tb371fc\image\abl.elf" />
+              </label>
+            </div>
+            <div class="card-actions">
+              <button id="btn-check-abl" class="btn btn-secondary">ABL 호환성 검사 실행</button>
+            </div>
+          </div>
+
+          <div class="step-card">
+            <div class="step-header">
+              <span class="step-badge">설정</span>
+              <div>
+                <h2>도구 경로 및 백엔드 설정</h2>
+                <p>Windows에서는 <strong>QSaharaServer.exe + fh_loader.exe</strong>(기본 Qualcomm 9008 드라이버), Linux에서는 단일 바이너리 <strong>qualcomm/qdl</strong> 또는 <strong>bkerler/edl</strong>을 지원합니다.</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label>
+                EDL 백엔드
+                <select id="cfg-edl-backend">
+                  <option value="auto">자동 선택 (auto)</option>
+                  <option value="fh_loader">Windows Native (QSaharaServer + fh_loader)</option>
+                  <option value="qdl">qualcomm/qdl (Linux/Windows 단일 바이너리)</option>
+                  <option value="bkerler_edl">bkerler/edl (Python EDL)</option>
+                </select>
+              </label>
+              <label>
+                백업 저장 폴더
+                <input type="text" id="cfg-backups-dir" />
+              </label>
+              <label>
+                ADB 실행 파일 (adb / adb.exe)
+                <input type="text" id="cfg-adb-path" />
+              </label>
+              <label>
+                Fastboot 실행 파일 (fastboot / fastboot.exe)
+                <input type="text" id="cfg-fastboot-path" />
+              </label>
+              <label>
+                Firehose 로더 (prog_firehose_ddr.elf)
+                <input type="text" id="cfg-loader-path" />
+              </label>
+              <label>
+                기기 전용 언락 토큰 (sn.img — Unlock 필수)
+                <input type="text" id="cfg-sn-img-path" />
+              </label>
+              <label>
+                QSaharaServer.exe (Windows)
+                <input type="text" id="cfg-qsahara-path" />
+              </label>
+              <label>
+                fh_loader.exe (Windows)
+                <input type="text" id="cfg-fh-loader-path" />
+              </label>
+              <label>
+                qualcomm/qdl 실행 파일 (Linux 단일 바이너리)
+                <input type="text" id="cfg-qdl-path" />
+              </label>
+              <label>
+                bkerler/edl Python 경로
+                <input type="text" id="cfg-edl-python" />
+              </label>
+              <label>
+                bkerler/edl 스크립트 (edl.py)
+                <input type="text" id="cfg-edl-script" />
+              </label>
+            </div>
+            <div class="card-actions">
+              <button id="btn-save-config" class="btn btn-primary">설정 저장</button>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <aside class="console-pane">
+        <div class="console-header">
+          <div>
+            <h3>실행 로그</h3>
+            <span id="job-status-badge" class="status-badge status-idle">대기 중</span>
+          </div>
+          <button id="btn-clear-logs" class="btn btn-ghost btn-sm">지우기</button>
+        </div>
+        <pre id="log-output" class="log-output">Bootloader Test App 준비 완료.
+상단의 '기기 새로고침'을 눌러 연결 상태를 확인하세요.</pre>
+      </aside>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

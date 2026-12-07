@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.build-venv/
+build/
+dist/
+*.egg-info/
+backups/
+config.json
+last_run.log
+sn.img
+firmware/
+tools/windows/qfil/
+tools/qfil/
