@@ -18,8 +18,8 @@ jobs:
   build-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Qt6 runtime libs
@@ -39,21 +39,26 @@ jobs:
           pyinstaller --clean --noconfirm bootloader_mod.spec
       - name: Smoke check CLI help (Linux)
         run: ./dist/BootloaderMod --help
-      - name: Prepare Linux release asset
-        run: cp dist/BootloaderMod dist/BootloaderMod-linux-x64
+      - name: Package Linux release archive (with firmware/ & backups/ directories)
+        run: |
+          umask 022
+          mkdir -p release_pkg/BootloaderMod/firmware release_pkg/BootloaderMod/backups
+          cp dist/BootloaderMod release_pkg/BootloaderMod/BootloaderMod
+          chmod 755 release_pkg/BootloaderMod/BootloaderMod
+          cp README.md LICENSE release_pkg/BootloaderMod/
+          printf '여기에 TB371FC용 SM8250 Firehose 로더 파일(prog_firehose_ddr.elf)을 배치하세요.\nPlace prog_firehose_ddr.elf for Lenovo TB371FC in this folder.\n' > release_pkg/BootloaderMod/firmware/README.txt
+          tar -czf dist/BootloaderMod-linux-x64.tar.gz -C release_pkg BootloaderMod
       - name: Upload Linux Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BootloaderMod-linux-x64
-          path: |
-            dist/BootloaderMod-linux-x64
-            README.md
+          path: dist/BootloaderMod-linux-x64.tar.gz
 
   build-windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install PySide6 & PyInstaller
@@ -66,13 +71,29 @@ jobs:
         run: pyinstaller --clean --noconfirm bootloader_mod.spec
       - name: Smoke check CLI help (Windows)
         run: .\dist\BootloaderMod.exe --help
+      - name: Package Windows release archive (with firmware/ & backups/ directories)
+        shell: python
+        run: |
+          import zipfile
+          from pathlib import Path
+
+          out_zip = Path("dist/BootloaderMod-windows-x64.zip")
+          with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              zf.write("dist/BootloaderMod.exe", "BootloaderMod/BootloaderMod.exe")
+              zf.write("README.md", "BootloaderMod/README.md")
+              zf.write("LICENSE", "BootloaderMod/LICENSE")
+              zf.writestr(
+                  "BootloaderMod/firmware/README.txt",
+                  "여기에 TB371FC용 SM8250 Firehose 로더 파일(prog_firehose_ddr.elf)을 배치하세요.\r\n"
+                  "Place prog_firehose_ddr.elf for Lenovo TB371FC in this folder.\r\n",
+              )
+              # Explicit empty backups/ directory entry
+              zf.writestr("BootloaderMod/backups/", "")
       - name: Upload Windows Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BootloaderMod-windows-x64
-          path: |
-            dist/BootloaderMod.exe
-            README.md
+          path: dist/BootloaderMod-windows-x64.zip
 
   release:
     needs: [build-linux, build-windows]
@@ -81,9 +102,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Download built binaries
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - name: Download built archives
+        uses: actions/download-artifact@v8
         with:
           path: release_assets
           merge-multiple: true
@@ -97,11 +118,11 @@ jobs:
           fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "BootloaderMod ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
           files: |
-            release_assets/BootloaderMod.exe
-            release_assets/BootloaderMod-linux-x64
+            release_assets/BootloaderMod-windows-x64.zip
+            release_assets/BootloaderMod-linux-x64.tar.gz

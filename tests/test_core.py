@@ -783,13 +783,14 @@ class TestLocalHttpServer(unittest.TestCase):
                 resp = json.loads(urllib.request.urlopen(req).read().decode("utf-8"))
                 self.assertTrue(resp["ok"])
 
-                # Wait briefly for dry-run background job completion
-                for _ in range(30):
+                # Wait for dry-run background job completion (Windows PowerShell probe cold-start can take >2s)
+                deadline = time.time() + 20.0
+                while time.time() < deadline:
                     st = json.loads(urllib.request.urlopen(f"{url}/api/state").read().decode("utf-8"))
                     if not st["job"]["running"]:
                         break
-                    time.sleep(0.05)
-                self.assertEqual(st["job"]["status"], "success")
+                    time.sleep(0.1)
+                self.assertEqual(st["job"]["status"], "success", msg=f"job={st['job']}")
                 self.assertEqual(len(st["sessions"]), 1)
 
                 # Shutdown endpoint
