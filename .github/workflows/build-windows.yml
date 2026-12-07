@@ -44,7 +44,8 @@ jobs:
           umask 022
           mkdir -p release_pkg/BootloaderMod/firmware release_pkg/BootloaderMod/backups
           cp dist/BootloaderMod release_pkg/BootloaderMod/BootloaderMod
-          chmod 755 release_pkg/BootloaderMod/BootloaderMod
+          cp scripts/install_linux_udev.sh release_pkg/BootloaderMod/install_linux_udev.sh
+          chmod 755 release_pkg/BootloaderMod/BootloaderMod release_pkg/BootloaderMod/install_linux_udev.sh
           cp README.md LICENSE release_pkg/BootloaderMod/
           printf '여기에 TB371FC용 SM8250 Firehose 로더 파일(prog_firehose_ddr.elf)을 배치하세요.\nPlace prog_firehose_ddr.elf for Lenovo TB371FC in this folder.\n' > release_pkg/BootloaderMod/firmware/README.txt
           tar -czf dist/BootloaderMod-linux-x64.tar.gz -C release_pkg BootloaderMod
@@ -123,6 +124,32 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: "BootloaderMod ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
+          body: |
+            ## Lenovo Xiaoxin Pad Pro 12.7 (2023) `TB371FC` Unlock & Lock Tool
+
+            ### 다운로드 파일
+            - **Windows**: `BootloaderMod-windows-x64.zip` (`adb.exe`, `fastboot.exe`, `qdl.exe` 내장)
+            - **Linux**: `BootloaderMod-linux-x64.tar.gz` (`adb`, `fastboot`, `qdl` 내장 + `install_linux_udev.sh` 포함)
+
+            ### 압축 해제 후 직접 배치할 파일
+            - **[공통 필수]** `BootloaderMod/firmware/prog_firehose_ddr.elf` (TB371FC SM8250 Firehose 로더)
+            - **[Unlock 전용 필수]** `BootloaderMod/sn.img` (본인 기기 시리얼로 레노버에서 발급받은 언락 토큰)
+
+            ### OS별 USB 드라이버 / 권한 준비
+            - **Windows**
+              - **ADB / Fastboot**: Lenovo USB 드라이버 또는 [Google USB Driver](https://developer.android.com/studio/run/win-usb)
+              - **EDL 9008** (택 1 — 내장 `qdl.exe`가 둘 다 자동 지원):
+                1. Qualcomm HS-USB QDLoader 9008 (QUD) 드라이버 *(Lenovo Software Fix / RSA 설치 시 포함)*
+                2. [Zadig](https://zadig.akeo.ie/)로 `05c6:9008` 장치에 **WinUSB** 연결
+            - **Linux**
+              - 드라이버 설치 불필요. 압축 해제 폴더에서 USB 접근 권한만 한 번 설정:
+                ```bash
+                ./install_linux_udev.sh
+                ```
+
+            > **주의**: `TB371FC` 전용입니다. Unlock / Lock 실행 시 내부 저장소가 공장 초기화되며, Lock 전 반드시 100% 순정 ZUI(`veritymode=enforcing`) 상태여야 합니다.
+
+            ---
           files: |
             release_assets/BootloaderMod-windows-x64.zip
             release_assets/BootloaderMod-linux-x64.tar.gz

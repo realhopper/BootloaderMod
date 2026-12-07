@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import platform
 import sys
@@ -47,5 +48,7 @@ if __name__ == "__main__":
     _ensure_std_streams()
     _maybe_reexec_venv()
     from app.cli import main
+    from app.device import stop_bundled_adb_server
 
+    atexit.register(stop_bundled_adb_server)
     raise SystemExit(main())

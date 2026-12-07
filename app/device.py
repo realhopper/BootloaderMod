@@ -6,11 +6,12 @@ import os
 import platform
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from .config import ToolConfig
+from .config import ToolConfig, get_bundle_root
 
 LogFn = Callable[[str], None]
 
@@ -157,6 +158,46 @@ def detect_unrecognized_usb_linux() -> list[str]:
                 continue
             found.append(line.strip())
     return found
+
+
+def stop_bundled_adb_server(cfg: Optional[ToolConfig] = None) -> None:
+    """Stop bundled adb daemon before PyInstaller exits so _MEI temp dir cleans up cleanly on Windows."""
+    bundle = get_bundle_root()
+    if not bundle:
+        return
+    is_win = platform.system().lower() == "windows"
+    os_tag = "windows" if is_win else "linux"
+    ext = ".exe" if is_win else ""
+
+    candidates: list[Path] = []
+    if cfg and cfg.adb_path:
+        p = Path(cfg.adb_path)
+        try:
+            if p.is_file() and str(p.resolve()).startswith(str(bundle.resolve())):
+                candidates.append(p)
+        except Exception:
+            pass
+    bundled_adb = bundle / "tools" / os_tag / "platform-tools" / f"adb{ext}"
+    if bundled_adb.is_file() and bundled_adb not in candidates:
+        candidates.append(bundled_adb)
+
+    for adb_bin in candidates:
+        try:
+            subprocess.run(
+                [str(adb_bin), "kill-server"],
+                env=build_clean_subprocess_env(),
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                timeout=3,
+                creationflags=_creationflags(),
+            )
+        except Exception:
+            pass
+    if candidates and is_win:
+        # Give Windows a brief moment to release file handles on adb.exe / AdbWinApi.dll inside _MEI*
+        time.sleep(0.25)
 
 
 @dataclass

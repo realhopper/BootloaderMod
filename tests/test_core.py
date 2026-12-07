@@ -17,7 +17,7 @@ from unittest import mock
 from app.abl import verify_abl_proinfo_mechanism
 from app.backup import DEVICE_UNIQUE_PARTITIONS, list_backup_sessions
 from app.config import ToolConfig, auto_detect_config, check_required_files, ensure_app_directories
-from app.device import AdbFastbootClient, DeviceSnapshot
+from app.device import AdbFastbootClient, DeviceSnapshot, stop_bundled_adb_server
 from app.edl_backend import BkerlerEdlBackend, EdlBackend, QdlEdlBackend, WindowsFhLoaderBackend
 from app.logger import SingleFileRunLogger
 from app.gpt import (
@@ -601,6 +601,33 @@ class TestEndToEndWorkflows(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     client.fastboot_flashing_lock()
 
+    def test_stop_bundled_adb_server_only_runs_when_frozen(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            bundle = Path(td)
+            import platform as _platform
+
+            is_win = _platform.system().lower() == "windows"
+            os_tag = "windows" if is_win else "linux"
+            ext = ".exe" if is_win else ""
+            adb = bundle / "tools" / os_tag / "platform-tools" / f"adb{ext}"
+            adb.parent.mkdir(parents=True, exist_ok=True)
+            adb.write_bytes(b"adb")
+
+            # Not frozen -> no-op
+            with mock.patch("app.device.get_bundle_root", return_value=None), mock.patch(
+                "app.device.subprocess.run"
+            ) as m_run:
+                stop_bundled_adb_server()
+                m_run.assert_not_called()
+
+            # Frozen (_MEIPASS) -> runs `adb kill-server`
+            with mock.patch("app.device.get_bundle_root", return_value=bundle), mock.patch(
+                "app.device.subprocess.run"
+            ) as m_run:
+                stop_bundled_adb_server()
+                m_run.assert_called_once()
+                self.assertEqual(m_run.call_args[0][0], [str(adb), "kill-server"])
+
     def test_stock_qfil_discovery_preserves_persist_and_excludes_efuse(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "TB371FC_ZUI_16.0.474"
@@ -870,10 +897,12 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 self.assertEqual(win.card_ready.objectName(), "Card")
                 self.assertFalse(win.btn_unlock_backup.isEnabled())
                 self.assertFalse(win.btn_unlock_execute.isEnabled())
+                self.assertFalse(win.chk_unlock_confirm.isEnabled())
                 self.assertFalse(win.btn_restore_stock.isEnabled())
-                # Verify Lock buttons are disabled when no backup session exists
+                # Verify Lock buttons & checkbox are disabled when no backup session exists
                 self.assertFalse(win.btn_lock_prepare.isEnabled())
                 self.assertFalse(win.btn_lock_execute.isEnabled())
+                self.assertFalse(win.chk_relock_confirm.isEnabled())
 
                 # Provide all required files -> readiness turns green, Unlock & Stock Restore enable
                 loader = d / "prog_firehose_ddr.elf"
@@ -891,9 +920,11 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 self.assertEqual(win.card_ready.objectName(), "CardReady")
                 self.assertTrue(win.btn_unlock_backup.isEnabled())
                 self.assertTrue(win.btn_unlock_execute.isEnabled())
+                self.assertTrue(win.chk_unlock_confirm.isEnabled())
                 self.assertTrue(win.btn_restore_stock.isEnabled())
                 # Lock still disabled without backup session
                 self.assertFalse(win.btn_lock_prepare.isEnabled())
+                self.assertFalse(win.chk_relock_confirm.isEnabled())
 
                 # Add a valid backup session with LUN 0 GPT -> Lock buttons enable
                 sdir = d / "backups" / "SER1_20261207"
@@ -915,6 +946,7 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 win._refresh_local_state()
                 self.assertTrue(win.btn_lock_prepare.isEnabled())
                 self.assertTrue(win.btn_lock_execute.isEnabled())
+                self.assertTrue(win.chk_relock_confirm.isEnabled())
                 self.assertIn("SER1_20261207", win.lbl_lock_session_info.text())
 
                 # Verify uniform stack & terminal height across ALL 5 tabs, and vertical resize grows ONLY terminal

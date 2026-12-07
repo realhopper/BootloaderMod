@@ -44,7 +44,24 @@
 
 ---
 
-## 2. 실행 방법
+## 2. OS별 USB 드라이버 / 권한 사전 준비
+
+### Windows
+- **ADB / Fastboot 드라이버**: Lenovo 공식 USB 드라이버 또는 [Google USB Driver](https://developer.android.com/studio/run/win-usb) 설치 (Windows Update 선택적 업데이트로도 설치 가능)
+- **EDL 9008 드라이버** (둘 중 하나만 설치하면 내장 `qdl.exe`가 자동 인식):
+  1. **Qualcomm HS-USB QDLoader 9008 (QUD)** 드라이버 *(권장 — Lenovo RSA / Software Fix 설치 시 자동 포함)*
+  2. **WinUSB (Zadig)**: [Zadig](https://zadig.akeo.ie/)에서 `QHSUSB_BULK (05c6:9008)` 장치에 **WinUSB** 드라이버 연결
+
+### Linux
+- 별도 드라이버 설치는 필요 없으며, 일반 사용자 권한으로 USB(`05c6:9008`, `17ef`, `18d1`)에 접근할 수 있도록 udev 규칙만 한 번 설정해 주세요:
+  ```bash
+  bash scripts/install_linux_udev.sh
+  ```
+  *(적용 후 태블릿 USB 케이블을 한 번 분리했다가 다시 연결)*
+
+---
+
+## 3. 실행 방법
 
 ### 단일 실행 파일 (Linux / Windows)
 ```bash
@@ -78,7 +95,7 @@ python3 run_app.py verify
 
 ---
 
-## 3. 단일 실행 바이너리 빌드 방법
+## 4. 단일 실행 바이너리 빌드 방법
 
 ### Linux (`build_linux.sh`)
 ```bash
@@ -95,7 +112,7 @@ chmod +x build_linux.sh
 
 ---
 
-## 4. 사용 절차 요약
+## 5. 사용 절차 요약
 
 ### A. Unlock (백업 → 언락)
 1. **1단계**: ADB 또는 EDL 9008 연결 → **`1단계: 기기 확인 & 전체 백업 시작`** (`backups/<시리얼>_<날짜>/`에 LUN 0~5 GPT, 28개 고유 파티션, `abl_a/b`, `sn.img` 사본 저장)
@@ -113,7 +130,7 @@ chmod +x build_linux.sh
 
 ---
 
-## 5. 라이선스
+## 6. 라이선스
 
 이 저장소의 [MIT License](LICENSE)는 **`BootloaderMod` 자체 소스 코드**에 적용됩니다. `tools/` 및 빌드된 단일 실행 파일에 포함된 서드파티 오픈소스 도구·라이브러리는 각자의 원래 라이선스를 따릅니다:
 

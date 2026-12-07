@@ -45,7 +45,7 @@ from .config import (
     refresh_missing_paths,
     save_config,
 )
-from .device import AdbFastbootClient, DeviceSnapshot, detect_edl_devices
+from .device import AdbFastbootClient, DeviceSnapshot, detect_edl_devices, stop_bundled_adb_server
 from .logger import SingleFileRunLogger, get_last_log_path
 from .workflows import BootloaderWorkflows
 
@@ -424,6 +424,9 @@ QCheckBox {
     font-weight: 400;
     background: transparent;
 }
+QCheckBox:disabled {
+    color: #9ca3af;
+}
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
@@ -431,12 +434,21 @@ QCheckBox::indicator {
     border-radius: 4px;
     background-color: #ffffff;
 }
-QCheckBox::indicator:hover {
+QCheckBox::indicator:hover:enabled {
     border: 1.5px solid #3b5bfd;
 }
 QCheckBox::indicator:checked {
     background-color: #111827;
     border: 1.5px solid #111827;
+    image: url(__CHECKMARK_URL__);
+}
+QCheckBox::indicator:disabled {
+    background-color: #f3f4f6;
+    border: 1.5px solid #d1d5db;
+}
+QCheckBox::indicator:checked:disabled {
+    background-color: #9ca3af;
+    border: 1.5px solid #9ca3af;
     image: url(__CHECKMARK_URL__);
 }
 QProgressBar#StatusProgress {
@@ -626,24 +638,32 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._refresh_local_state()
 
-        # Lock ONE uniform compact stack height across ALL 5 tabs so 터미널 로그
-        # stays at the exact same position & size on every tab, and vertical window
+        # Lock ONE uniform stack height across ALL 5 tabs so 터미널 로그 stays
+        # at the exact same position & size on every tab, and vertical window
         # resize ALWAYS expands ONLY terminal_panel.
+        # Add generous vertical breathing room (+48px) above minimumSizeHint so
+        # Windows Malgun Gothic wrapped labels & HiDPI never clip or overlap.
         self.layout().activate()
-        stack_h = max(self.stack.widget(i).minimumSizeHint().height() for i in range(4))
+        stack_h = max(self.stack.widget(i).minimumSizeHint().height() for i in range(4)) + 48
         self.stack.setFixedHeight(stack_h)
 
         min_w, min_h = self._compute_minimum_window_size()
         self.setMinimumSize(min_w, min_h)
-        self.resize(max(1220, min_w), max(min_h + 70, 900))
+        self.resize(max(1260, min_w), max(min_h + 70, 920))
 
         if auto_probe:
             self.start_probe()
 
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._probe_worker and self._probe_worker.isRunning():
+            self._probe_worker.wait(2000)
+        stop_bundled_adb_server(self.cfg)
+        super().closeEvent(event)
+
     def _compute_minimum_window_size(self) -> tuple[int, int]:
         self.layout().activate()
         hint = self.minimumSizeHint()
-        return max(1160, hint.width()), max(780, hint.height())
+        return max(1220, hint.width()), max(800, hint.height())
 
     # ------------------------------------------------------------------
     # UI Construction (Direct on Window Canvas, Borderless Light Mode)
@@ -812,6 +832,7 @@ class MainWindow(QMainWindow):
         ir_v.setSpacing(2)
         self.lbl_ov_ready_count = QLabel("0 / 0 준비됨")
         self.lbl_ov_ready_count.setObjectName("BigMetric")
+        self.lbl_ov_ready_count.setMinimumHeight(30)
         self.lbl_ov_ready_sub = QLabel("필수 파일 확인 중")
         self.lbl_ov_ready_sub.setObjectName("Muted")
         self.lbl_ov_ready_sub.setWordWrap(True)
@@ -835,7 +856,7 @@ class MainWindow(QMainWindow):
         self.card_device = QFrame()
         self.card_device.setObjectName("DevCardOff")
         self.card_device.setAttribute(Qt.WA_StyledBackground, True)
-        self.card_device.setMinimumHeight(112)
+        self.card_device.setMinimumHeight(122)
         dv = QVBoxLayout(self.card_device)
         dv.setContentsMargins(18, 14, 18, 14)
         dv.setSpacing(4)
@@ -886,6 +907,7 @@ class MainWindow(QMainWindow):
         ib_v.setSpacing(2)
         self.lbl_ov_sessions_count = QLabel("0개 세션")
         self.lbl_ov_sessions_count.setObjectName("BigMetric")
+        self.lbl_ov_sessions_count.setMinimumHeight(30)
         self.lbl_ov_sessions_sub = QLabel("LUN 0~5 GPT 및 28개 고유 파티션 백업")
         self.lbl_ov_sessions_sub.setObjectName("Muted")
         self.lbl_ov_sessions_sub.setWordWrap(True)
@@ -910,7 +932,7 @@ class MainWindow(QMainWindow):
             right_widget=_make_step_badge("TB371FC"),
             compact=True,
         )
-        c_modes.setMinimumHeight(112)
+        c_modes.setMinimumHeight(122)
         lbl_modes = QLabel(
             "• EDL 9008: 전원 종료 → 볼륨 상(+) + USB 연결\n"
             "• Fastboot: 전원 종료 → 볼륨 하(-) + USB 연결\n"
@@ -925,7 +947,7 @@ class MainWindow(QMainWindow):
 
         # Col 2: 작업 시작하기 (warning + launch actions + log path)
         c_quick, v_quick = _make_card("작업 시작하기", compact=True)
-        c_quick.setMinimumWidth(360)
+        c_quick.setMinimumWidth(420)
 
         lbl_warn = QLabel(
             "주의: Unlock 및 Lock 실행 시 태블릿 내부 데이터가 공장 초기화됩니다. "
@@ -945,11 +967,11 @@ class MainWindow(QMainWindow):
         v_quick.addWidget(btn_go_lock)
 
         q_tools = QHBoxLayout()
-        q_tools.setSpacing(8)
+        q_tools.setSpacing(6)
         btn_q_edl = QPushButton("ADB → EDL")
         btn_q_edl.setObjectName("BtnSoft")
         btn_q_edl.clicked.connect(lambda: self._run_simple_adb("reboot_edl", "edl"))
-        btn_q_fb = QPushButton("ADB → Fastboot")
+        btn_q_fb = QPushButton("ADB → Fastboot(Bootloader)")
         btn_q_fb.setObjectName("BtnSoft")
         btn_q_fb.clicked.connect(lambda: self._run_simple_adb("reboot_bootloader", "bootloader"))
         btn_q_ver = QPushButton("잠금 상태 검증")
@@ -980,9 +1002,9 @@ class MainWindow(QMainWindow):
 
         grid.addWidget(c_quick, 0, 2)
 
-        grid.setColumnStretch(0, 11)
+        grid.setColumnStretch(0, 10)
         grid.setColumnStretch(1, 10)
-        grid.setColumnStretch(2, 11)
+        grid.setColumnStretch(2, 13)
         return page
 
     # ------------------------------------------------------------------
@@ -1062,7 +1084,7 @@ class MainWindow(QMainWindow):
         self.btn_unlock_execute = QPushButton("2단계: 부트로더 Unlock 실행")
         self.btn_unlock_execute.setObjectName("BtnDanger")
         self.btn_unlock_execute.clicked.connect(self._on_unlock_execute)
-        self.btn_unlock_fb = QPushButton("ADB → Fastboot")
+        self.btn_unlock_fb = QPushButton("ADB → Fastboot(Bootloader)")
         self.btn_unlock_fb.setObjectName("BtnSoft")
         self.btn_unlock_fb.clicked.connect(lambda: self._run_simple_adb("reboot_bootloader", "bootloader"))
         self._unlock_tab_buttons.extend([self.btn_unlock_execute, self.btn_unlock_fb])
@@ -1217,7 +1239,7 @@ class MainWindow(QMainWindow):
         self.btn_lock_execute = QPushButton("2단계: fastboot flashing lock 실행")
         self.btn_lock_execute.setObjectName("BtnDanger")
         self.btn_lock_execute.clicked.connect(self._on_relock_lock)
-        self.btn_lock_fb = QPushButton("ADB → Fastboot")
+        self.btn_lock_fb = QPushButton("ADB → Fastboot(Bootloader)")
         self.btn_lock_fb.setObjectName("BtnSoft")
         self.btn_lock_fb.clicked.connect(lambda: self._run_simple_adb("reboot_bootloader", "bootloader"))
         self._lock_tab_buttons.extend([self.btn_lock_execute, self.btn_lock_fb])
@@ -1518,6 +1540,10 @@ class MainWindow(QMainWindow):
         for b in self._unlock_tab_buttons:
             b.setEnabled((not self._job_busy) and unlock_ready)
             b.setToolTip(unlock_tip)
+        self.chk_unlock_confirm.setEnabled((not self._job_busy) and unlock_ready)
+        self.chk_unlock_confirm.setToolTip(unlock_tip)
+        if not unlock_ready:
+            self.chk_unlock_confirm.setChecked(False)
 
         lock_tip = (
             ""
@@ -1527,6 +1553,10 @@ class MainWindow(QMainWindow):
         for b in self._lock_tab_buttons:
             b.setEnabled((not self._job_busy) and lock_ready)
             b.setToolTip(lock_tip)
+        self.chk_relock_confirm.setEnabled((not self._job_busy) and lock_ready)
+        self.chk_relock_confirm.setToolTip(lock_tip)
+        if not lock_ready:
+            self.chk_relock_confirm.setChecked(False)
 
         self.btn_probe.setEnabled(not self._job_busy)
 
@@ -1554,10 +1584,13 @@ class MainWindow(QMainWindow):
         total_cnt = len(self.required_files)
         all_ready = total_cnt > 0 and ready_cnt == total_cnt
         self.lbl_ov_ready_count.setText(f"{ready_cnt} / {total_cnt} 준비됨")
-        ready_names = [f["label"] for f in self.required_files if f["present"]]
-        self.lbl_ov_ready_sub.setText(
-            f"준비 완료: {', '.join(ready_names)}" if ready_names else "준비된 파일이 없습니다."
-        )
+        ready_names = [f["label"].removesuffix(".exe") for f in self.required_files if f["present"]]
+        if all_ready:
+            self.lbl_ov_ready_sub.setText("adb · fastboot · loader · qdl · sn.img 준비 완료")
+        elif ready_names:
+            self.lbl_ov_ready_sub.setText(f"준비 완료: {', '.join(ready_names)}")
+        else:
+            self.lbl_ov_ready_sub.setText("준비된 파일이 없습니다.")
 
         self._repolish(self.card_ready, "CardReady" if all_ready else "Card")
         self._repolish(self.inner_ready, "SubCardReady" if all_ready else "SubCard")
