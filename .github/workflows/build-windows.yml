@@ -42,7 +42,7 @@ jobs:
       - name: Package Linux release archive (with firmware/ & backups/ directories)
         run: |
           umask 022
-          mkdir -p release_pkg/BootloaderMod/firmware release_pkg/BootloaderMod/backups
+          mkdir -p release_pkg/BootloaderMod/firmware release_pkg/BootloaderMod/backups release_pkg/BootloaderMod/log
           cp dist/BootloaderMod release_pkg/BootloaderMod/BootloaderMod
           cp scripts/install_linux_udev.sh release_pkg/BootloaderMod/install_linux_udev.sh
           chmod 755 release_pkg/BootloaderMod/BootloaderMod release_pkg/BootloaderMod/install_linux_udev.sh
@@ -88,8 +88,9 @@ jobs:
                   "여기에 TB371FC용 SM8250 Firehose 로더 파일(prog_firehose_ddr.elf)을 배치하세요.\r\n"
                   "Place prog_firehose_ddr.elf for Lenovo TB371FC in this folder.\r\n",
               )
-              # Explicit empty backups/ directory entry
+              # Explicit empty backups/ & log/ directory entries
               zf.writestr("BootloaderMod/backups/", "")
+              zf.writestr("BootloaderMod/log/", "")
       - name: Upload Windows Artifact
         uses: actions/upload-artifact@v7
         with:

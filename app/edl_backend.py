@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import tempfile
 import time
 from abc import ABC, abstractmethod
@@ -13,6 +14,41 @@ from .device import detect_edl_devices, run_process
 from .gpt import SECTOR_SIZE
 
 LogFn = Callable[[str], None]
+
+
+class EdlTimeoutError(RuntimeError):
+    """Raised when EDL 9008 (Sahara/Firehose) stalls or times out and needs a tablet reboot."""
+
+
+def is_edl_timeout_message(msg: str) -> bool:
+    low = str(msg).lower()
+    markers = (
+        "timed out",
+        "timeout",
+        "libusb_error_timeout",
+        "failed to detect firehose",
+        "empty firehose response",
+        "sahara",
+        "did not respond",
+        "타임아웃",
+    )
+    return any(m in low for m in markers)
+
+
+def _run_edl_process(cmd: list[str], *, timeout: int, **kwargs) -> subprocess.CompletedProcess:
+    try:
+        return run_process(cmd, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        raise EdlTimeoutError(
+            f"EDL 9008 통신 타임아웃({timeout}초 초과)이 발생했습니다. "
+            "EDL 모드가 오래 유지되면 통신이 멈출 수 있으므로 태블릿을 정상 부팅시킨 뒤 해당 단계부터 다시 진행해 주세요."
+        ) from exc
+    except RuntimeError as exc:
+        if is_edl_timeout_message(str(exc)):
+            raise EdlTimeoutError(
+                f"EDL 9008(Sahara/Firehose) 통신 오류가 발생했습니다.\n{exc}"
+            ) from exc
+        raise
 
 
 def _noop(_msg: str) -> None:
@@ -52,6 +88,10 @@ class EdlBackend(ABC):
         patch_xmls: list[Path],
     ) -> None:
         """Flash a stock QFIL firmware package (rawprogram*.xml + patch*.xml) over EDL."""
+
+    def reset_device(self) -> None:
+        """Reboot the tablet out of EDL 9008 back into normal Android boot."""
+        raise NotImplementedError("이 EDL 백엔드는 reset_device를 지원하지 않습니다.")
 
 
 class BkerlerEdlBackend(EdlBackend):
@@ -100,7 +140,7 @@ class BkerlerEdlBackend(EdlBackend):
             self.log(f"[DRY-RUN] {' '.join(cmd)}")
             return
         self._paced_sleep()
-        run_process(cmd, timeout=300, log=self.log)
+        _run_edl_process(cmd, timeout=(60 if num_sectors <= 2048 else 180), log=self.log)
 
     def write_sectors(self, lun: int, start_sector: int, image_path: Path) -> None:
         if not image_path.is_file():
@@ -111,7 +151,7 @@ class BkerlerEdlBackend(EdlBackend):
             self.log(f"[DRY-RUN] {' '.join(cmd)}")
             return
         self._paced_sleep()
-        run_process(cmd, timeout=300, log=self.log)
+        _run_edl_process(cmd, timeout=90, log=self.log)
 
     def flash_qfil(
         self,
@@ -127,7 +167,15 @@ class BkerlerEdlBackend(EdlBackend):
             self.log(f"[DRY-RUN] {' '.join(cmd)}")
             return
         self._paced_sleep()
-        run_process(cmd, cwd=xml_dir, timeout=1800, log=self.log)
+        _run_edl_process(cmd, cwd=xml_dir, timeout=1800, log=self.log)
+
+    def reset_device(self) -> None:
+        base, common = self._base_cmd()
+        cmd = base + ["reset"] + common
+        if self.cfg.dry_run:
+            self.log(f"[DRY-RUN] {' '.join(cmd)}")
+            return
+        _run_edl_process(cmd, timeout=30, log=self.log)
 
 
 class WindowsFhLoaderBackend(EdlBackend):
@@ -223,7 +271,7 @@ class WindowsFhLoaderBackend(EdlBackend):
         with tempfile.TemporaryDirectory() as td:
             xml_path = Path(td) / "read_op.xml"
             xml_path.write_text(xml_body, encoding="utf-8")
-            run_process(
+            _run_edl_process(
                 [
                     str(fh),
                     f"--port=\\\\.\\{port}",
@@ -235,7 +283,7 @@ class WindowsFhLoaderBackend(EdlBackend):
                     "--zlpawarehost=1",
                 ],
                 cwd=out_path.parent,
-                timeout=300,
+                timeout=(60 if num_sectors <= 2048 else 180),
                 log=self.log,
             )
         if not out_path.is_file():
@@ -276,7 +324,7 @@ class WindowsFhLoaderBackend(EdlBackend):
         xml_path = image_path.parent / f"_fh_write_lun{lun}_s{start_sector}.xml"
         try:
             xml_path.write_text(xml_body, encoding="utf-8")
-            run_process(
+            _run_edl_process(
                 [
                     str(fh),
                     f"--port=\\\\.\\{port}",
@@ -288,7 +336,7 @@ class WindowsFhLoaderBackend(EdlBackend):
                     "--zlpawarehost=1",
                 ],
                 cwd=image_path.parent,
-                timeout=300,
+                timeout=90,
                 log=self.log,
             )
         finally:
@@ -325,7 +373,16 @@ class WindowsFhLoaderBackend(EdlBackend):
         if self.cfg.dry_run:
             self.log(f"[DRY-RUN] {' '.join(cmd)}")
             return
-        run_process(cmd, cwd=xml_dir, timeout=1800, log=self.log)
+        _run_edl_process(cmd, cwd=xml_dir, timeout=1800, log=self.log)
+
+    def reset_device(self) -> None:
+        _, fh, _ = self._require_tools()
+        port = self.ensure_ready(self._port)
+        cmd = [str(fh), f"--port=\\\\.\\{port}", "--reset", "--noprompt", "--memoryname=ufs"]
+        if self.cfg.dry_run:
+            self.log(f"[DRY-RUN] {' '.join(cmd)}")
+            return
+        _run_edl_process(cmd, timeout=30, log=self.log)
 
 
 class QdlEdlBackend(EdlBackend):
@@ -391,7 +448,7 @@ class QdlEdlBackend(EdlBackend):
             xml_path = Path(td) / "read_op.xml"
             xml_path.write_text(xml_body, encoding="utf-8")
             self._paced_sleep()
-            run_process(
+            _run_edl_process(
                 [
                     str(qdl),
                     "--storage",
@@ -404,7 +461,7 @@ class QdlEdlBackend(EdlBackend):
                 ],
                 cwd=out_path.parent,
                 extra_lib_dir=qdl.parent,
-                timeout=300,
+                timeout=(60 if num_sectors <= 2048 else 180),
                 log=self.log,
             )
         if not out_path.is_file():
@@ -446,7 +503,7 @@ class QdlEdlBackend(EdlBackend):
             xml_path = Path(td) / "write_op.xml"
             xml_path.write_text(xml_body, encoding="utf-8")
             self._paced_sleep()
-            run_process(
+            _run_edl_process(
                 [
                     str(qdl),
                     "--storage",
@@ -459,7 +516,7 @@ class QdlEdlBackend(EdlBackend):
                 ],
                 cwd=image_path.parent,
                 extra_lib_dir=qdl.parent,
-                timeout=300,
+                timeout=90,
                 log=self.log,
             )
 
@@ -484,13 +541,21 @@ class QdlEdlBackend(EdlBackend):
             self.log(f"[DRY-RUN] {' '.join(cmd)}")
             return
         self._paced_sleep()
-        run_process(
+        _run_edl_process(
             cmd,
             cwd=xml_dir,
             extra_lib_dir=qdl.parent,
             timeout=1800,
             log=self.log,
         )
+
+    def reset_device(self) -> None:
+        qdl, loader = self._require_tools()
+        cmd = [str(qdl), "--storage", "ufs", str(loader), "reset"]
+        if self.cfg.dry_run:
+            self.log(f"[DRY-RUN] {' '.join(cmd)}")
+            return
+        _run_edl_process(cmd, extra_lib_dir=qdl.parent, timeout=30, log=self.log)
 
 
 def create_edl_backend(cfg: ToolConfig, log: LogFn = _noop) -> EdlBackend:

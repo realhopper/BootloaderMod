@@ -33,9 +33,10 @@ echo [3/4] BootloaderMod.exe 네이티브 데스크톱 앱 빌드 중...
 pyinstaller --clean --noconfirm bootloader_mod.spec
 if errorlevel 1 exit /b 1
 
-echo [4/4] 배포용 폴더 구조 준비 중 (dist\firmware, dist\backups)...
+echo [4/4] 배포용 폴더 구조 준비 중 (dist\firmware, dist\backups, dist\log)...
 if not exist "dist\firmware" mkdir "dist\firmware"
 if not exist "dist\backups" mkdir "dist\backups"
+if not exist "dist\log" mkdir "dist\log"
 
 echo.
 echo [완료] 빌드 성공: dist\BootloaderMod.exe

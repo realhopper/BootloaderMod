@@ -41,6 +41,7 @@ def ensure_app_directories(root: Optional[Path] = None) -> dict[str, Path]:
         "app_root": base,
         "backups": base / "backups",
         "firmware": base / "firmware",
+        "log": base / "log",
     }
     if is_win:
         dirs["qfil"] = base / "tools" / "windows" / "qfil"

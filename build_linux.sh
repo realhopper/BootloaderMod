@@ -123,9 +123,9 @@ echo "[4/5] dist/BootloaderMod 네이티브 데스크톱 단일 바이너리 빌
 # ------------------------------------------------------------------
 # Step 5: Prepare user-facing directories next to dist binary
 # ------------------------------------------------------------------
-echo "[5/5] 배포 폴더 구조 준비 중 (dist/firmware, dist/backups)..."
-mkdir -p -m 755 dist/firmware dist/backups
-chmod 755 dist dist/firmware dist/backups
+echo "[5/5] 배포 폴더 구조 준비 중 (dist/firmware, dist/backups, dist/log)..."
+mkdir -p -m 755 dist/firmware dist/backups dist/log
+chmod 755 dist dist/firmware dist/backups dist/log
 
 echo
 echo "[완료] 빌드 성공: dist/BootloaderMod"

@@ -3,7 +3,8 @@
 **Lenovo Xiaoxin Pad Pro 12.7 (2023) — 모델명 `TB371FC` (Snapdragon 870 / SM8250)** 전용 **부트로더 Unlock & Lock 데스크톱 앱**입니다.
 
 - **라이트 모드 네이티브 데스크톱 앱 (PySide6 / Qt 6)**: 브라우저 없이 독립 창으로 실행되며, 상단 5개 탭(`개요`, `Unlock`, `Lock 준비`, `Lock 실행`, `설정`), 하단 **Status Bar + 진행률 표시줄**, 모든 탭에서 동일한 위치·높이로 고정된 **터미널 로그**를 제공합니다.
-- **단일 로그 파일 자동 덮어쓰기 (`last_run.log`)**: 작업 실행 시마다 실행 폴더의 `last_run.log`에 최신 CLI 명령어와 출력을 덮어써서 저장합니다(로그 파일이 쌓이지 않음).
+- **세션 로그 누적 및 종료 시 자동 보관 (`last_run.log` → `log/`)**: 앱 실행 중 수행한 모든 작업(현재 탭·기능명 포함)을 실행 폴더의 `last_run.log`에 누적 기록하고, 앱을 종료할 때 `log/BootloaderMod_YYYYMMDD-HHMMSS.log`로 자동 보관한 뒤 `last_run.log`를 초기화합니다.
+- **EDL / Fastboot 자동 재부팅 안내 및 안전장치**: EDL 작업 완료 후 또는 EDL 타임아웃 발생 시 원클릭 정상 부팅 팝업을 제공하며, Lock 2단계 완료 직후에는 3단계(`rawdump` 원복) 누락을 방지하는 ADB/EDL 연결 대기 안내 창을 표시합니다.
 - **오픈소스 필수 바이너리 기본 포함 (`tools/`)**: Google Android Platform-Tools(`adb`, `fastboot`)와 `qualcomm/qdl` v2.9.1(Linux / Windows 공용)이 프로젝트의 `tools/` 폴더에 포함되어 있으며, **빌드 시 단일 실행 파일 내부로 자동 패키징**됩니다.
 - **Unlock / Lock 분리 실행**
   - **Unlock**: 연결 기기 모델(`TB371FC`) 확인 → **LUN 0~5 GPT + 28개 기기 고유 파티션 + `abl_a/abl_b` + `sn.img` 사본 백업** → `sn.img` 기반 Fastboot 언락
@@ -38,7 +39,8 @@
 │   ├── QSaharaServer.exe
 │   └── fh_loader.exe
 ├── backups/                       # [자동 생성] 기기별 파티션·GPT·sn.img 백업 세션
-├── last_run.log                   # [자동 덮어쓰기] 가장 최근 실행된 CLI 전체 로그
+├── log/                           # [자동 생성] 앱 종료 시 보관되는 세션별 CLI 로그
+├── last_run.log                   # [자동 기록] 현재 실행 세션의 CLI 누적 로그 (종료 시 log/로 보관 후 초기화)
 └── config.json                    # [자동 생성] 사용자 설정
 ```
 
@@ -48,6 +50,7 @@
 
 ### Windows
 - **ADB / Fastboot 드라이버**: Lenovo 공식 USB 드라이버 또는 [Google USB Driver](https://developer.android.com/studio/run/win-usb) 설치 (Windows Update 선택적 업데이트로도 설치 가능)
+  - *참고*: Fastboot(Bootloader) 화면에서 장치 관리자에 `Android` 느낌표가 남으면 `드라이버 업데이트 → 목록에서 직접 선택 → Android Bootloader Interface`를 연결하거나 Zadig로 WinUSB를 지정해 주세요.
 - **EDL 9008 드라이버** (둘 중 하나만 설치하면 내장 `qdl.exe`가 자동 인식):
   1. **Qualcomm HS-USB QDLoader 9008 (QUD)** 드라이버 *(권장 — Lenovo RSA / Software Fix 설치 시 자동 포함)*
   2. **WinUSB (Zadig)**: [Zadig](https://zadig.akeo.ie/)에서 `QHSUSB_BULK (05c6:9008)` 장치에 **WinUSB** 드라이버 연결
@@ -114,19 +117,27 @@ chmod +x build_linux.sh
 
 ## 5. 사용 절차 요약
 
+### 수동 모드 진입 방법 (TB371FC)
+- **EDL 9008**: USB 분리 후 전원 완전 종료 → **볼륨 상(`+`) 버튼을 누른 채 USB 연결 후 PC 연결음(3~5초)이 날 때까지 유지**
+- **Fastboot (Bootloader)**: 전원 완전 종료 → **볼륨 하(`-`) 유지 + USB 연결**
+- **강제 재부팅 / EDL 탈출**: **전원 + 볼륨 하(`-`) 8~10초** 길게 누름
+
 ### A. Unlock (백업 → 언락)
-1. **1단계**: ADB 또는 EDL 9008 연결 → **`1단계: 기기 확인 & 전체 백업 시작`** (`backups/<시리얼>_<날짜>/`에 LUN 0~5 GPT, 28개 고유 파티션, `abl_a/b`, `sn.img` 사본 저장)
-2. **2단계**: 개발자 옵션 `OEM 잠금 해제` 활성화 → Fastboot 진입 → **`2단계: 부트로더 Unlock 실행`** → 태블릿 화면 승인
+1. **1단계**: ADB 또는 EDL 9008 연결 → **`1. 기기 확인 & 전체 백업 시작`** (`backups/<시리얼>_<날짜>/`에 LUN 0~5 GPT, 28개 고유 파티션, `abl_a`/`abl_b`, `sn.img` 사본 저장 — `_a`/`_b` 어느 슬롯에서 백업해도 양쪽 슬롯 복구에 모두 사용 가능) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+2. **2단계**: 개발자 옵션 `OEM 잠금 해제` 활성화 → **`1. ADB → Fastboot(Bootloader)`** → 체크박스 확인 후 **`2. 부트로더 Unlock 실행`** → 태블릿 화면 승인 (재부팅 후 리커버리에서 `Factory data reset` 선택)
 
 ### B. Lock 준비 → Lock 실행 (순정 복구/점검 → 잠금 → 원본 GPT 원복)
 0. **Lock 준비 탭**:
    - 사용할 백업 세션(LUN 0 GPT 포함)을 선택합니다.
-   - 루팅 또는 커스텀 롬 상태라면 **순정 ZUI QFIL 펌웨어 폴더**를 지정해 **`순정 ZUI 복구 (EDL)`**를 실행합니다(`persist` 파티션은 자동 보존되며, `rawprogram4_enable_efuse.xml`은 절대 플래싱하지 않습니다).
-   - 순정 ZUI로 **1회 정상 부팅** 후 USB 디버깅(ADB)을 연결해 **`순정 상태 점검`**으로 `ro.boot.veritymode=enforcing`을 확인합니다.
-1. **Lock 실행 1단계**: 실기기 `abl` 검증 → LUN 0의 미사용 `rawdump`만 임시로 `proinfo`로 매핑(15바이트 변경)
-2. **Lock 실행 2단계**: Fastboot 진입 → **`fastboot flashing lock`** 실행 → 태블릿 화면 `LOCK THE BOOTLOADER` 승인 (RPMB 잠금)
-3. **Lock 실행 3단계**: EDL 9008 진입 → 백업 세션의 원본 LUN 0 GPT(`rawdump`) 100% 원복
-4. **Lock 실행 4단계**: 순정 ZUI 부팅 후 **`최종 잠금 상태 확인`** (`flash.locked=1`, `verifiedbootstate=green`, `veritymode=enforcing`)
+   - **`1. 순정 상태 점검`** 으로 `ro.boot.veritymode=enforcing` 통과 여부를 확인합니다.
+   - 루팅 또는 커스텀 롬 상태라면 순정 ZUI QFIL 펌웨어 폴더를 지정해 **`2. 순정 ZUI 복구 (EDL)`** 를 실행(`persist` 자동 보존, `enable_efuse` 제외)한 뒤, 순정 ZUI로 1회 정상 부팅해 다시 `1. 순정 상태 점검`을 통과합니다.
+   - **`3. Lock 실행으로 →`** 클릭
+1. **Lock 실행 1단계**: **`1단계: ABL 검증 + 임시 GPT 적용`** (EDL 9008에서 실기기 `abl` 검증 → LUN 0 `rawdump`만 임시로 `proinfo` 매핑) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+2. **Lock 실행 2단계**: **`1. ADB → Fastboot(Bootloader)`** → 체크박스 확인 후 **`2. fastboot flashing lock 실행`** → 태블릿 화면 `LOCK THE BOOTLOADER` 승인 → 뜨는 안내 창은 순정 부팅 후 ADB 연결 또는 EDL 9008 진입 시 자동으로 닫힙니다.
+3. **Lock 실행 3단계**: **`3단계: 원본 LUN 0 GPT 복원`** (백업 세션의 원본 LUN 0 GPT `rawdump` 100% 원복) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+4. **Lock 실행 4단계**: 순정 ZUI 부팅 후 **`2. 최종 잠금 상태 확인`** (`flash.locked=1`, `verifiedbootstate=green`, `veritymode=enforcing`)
+
+> **팁**: EDL 9008 모드를 오래 유지해 통신 타임아웃이 발생하면 자동으로 복구 팝업이 뜹니다. 정상 부팅으로 재시작한 뒤 타임아웃이 발생한 단계부터 다시 진행하세요.
 
 ---
 

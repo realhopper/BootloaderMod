@@ -18,7 +18,13 @@ from app.abl import verify_abl_proinfo_mechanism
 from app.backup import DEVICE_UNIQUE_PARTITIONS, list_backup_sessions
 from app.config import ToolConfig, auto_detect_config, check_required_files, ensure_app_directories
 from app.device import AdbFastbootClient, DeviceSnapshot, stop_bundled_adb_server
-from app.edl_backend import BkerlerEdlBackend, EdlBackend, QdlEdlBackend, WindowsFhLoaderBackend
+from app.edl_backend import (
+    BkerlerEdlBackend,
+    EdlBackend,
+    EdlTimeoutError,
+    QdlEdlBackend,
+    WindowsFhLoaderBackend,
+)
 from app.logger import SingleFileRunLogger
 from app.gpt import (
     BACKUP_GPT_SECTORS,
@@ -147,6 +153,7 @@ class FakeEdlBackend(EdlBackend):
         super().__init__(cfg)
         self.writes: list[tuple[int, int, bytes]] = []
         self.qfil_flashes: list[tuple[Path, list[Path], list[Path]]] = []
+        self.reset_calls: int = 0
         self.lun_gpts: dict[int, tuple[bytes, bytes, int]] = {}
         self.abl_bytes = abl_bytes
 
@@ -240,6 +247,9 @@ class FakeEdlBackend(EdlBackend):
     ) -> None:
         self.qfil_flashes.append((xml_dir, list(rawprogram_xmls), list(patch_xmls)))
 
+    def reset_device(self) -> None:
+        self.reset_calls += 1
+
 
 class FakeAdbFastboot:
     """Mock ADB/Fastboot client with programmable device state."""
@@ -270,6 +280,9 @@ class FakeAdbFastboot:
     def fastboot_flashing_lock(self) -> str:
         self.calls.append(("fastboot_flashing_lock",))
         return "OKAY [ 0.050s]"
+
+    def fastboot_reboot(self) -> None:
+        self.calls.append(("fastboot_reboot",))
 
     def get_fastboot_device_info(self) -> str:
         return "(bootloader) Device unlocked: false"
@@ -433,8 +446,29 @@ class TestEdlBackendsDryRun(unittest.TestCase):
             write_cmd, write_xml = captured[1]
             self.assertIn("--skip-reset", write_cmd)
             self.assertIn("<program ", write_xml)
-            self.assertIn('start_sector="30693371"', write_xml)
+            self.assertIn("start_sector=\"30693371\"", write_xml)
             self.assertIn('filename="gpt.bin"', write_xml)
+
+            # Reset command and timeout -> EdlTimeoutError conversion
+            reset_cmds: list[list[str]] = []
+
+            def _fake_reset(cmd, **kwargs):
+                reset_cmds.append(list(cmd))
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch("app.edl_backend.run_process", side_effect=_fake_reset):
+                be_live.reset_device()
+            self.assertEqual(len(reset_cmds), 1)
+            self.assertEqual(reset_cmds[0][-1], "reset")
+
+            import subprocess as _sp
+
+            with mock.patch(
+                "app.edl_backend.run_process",
+                side_effect=_sp.TimeoutExpired(cmd=["qdl"], timeout=60),
+            ):
+                with self.assertRaises(EdlTimeoutError):
+                    be_live.read_sectors(0, 0, 6, d / "timeout_out.bin")
 
 
 class TestEndToEndWorkflows(unittest.TestCase):
@@ -617,6 +651,22 @@ class TestEndToEndWorkflows(unittest.TestCase):
             sessions_after = list_backup_sessions(Path(cfg.backups_dir))
             self.assertFalse(sessions_after[0]["gpt_restore_pending"])
             self.assertTrue(sessions_after[0]["gpt_restored"])
+
+            # 4) Smart reboot_to_system works from EDL, Fastboot, and ADB
+            fake_adb.snapshot = DeviceSnapshot(mode="edl", edl_name="QUSB_BULK_CID:0412_SN:A1B2C3D4", is_tb371fc=True)
+            r_edl = wf.reboot_to_system()
+            self.assertEqual(r_edl["from_mode"], "edl")
+            self.assertEqual(fake_edl.reset_calls, 1)
+
+            fake_adb.snapshot = DeviceSnapshot(mode="fastboot", serial="TESTSER123", is_tb371fc=True)
+            r_fb = wf.reboot_to_system()
+            self.assertEqual(r_fb["from_mode"], "fastboot")
+            self.assertIn(("fastboot_reboot",), fake_adb.calls)
+
+            fake_adb.snapshot = DeviceSnapshot(mode="adb", serial="TESTSER123", is_tb371fc=True)
+            r_adb = wf.reboot_to_system()
+            self.assertEqual(r_adb["from_mode"], "adb")
+            self.assertIn(("adb_reboot", ""), fake_adb.calls)
 
     def test_fastboot_usb_disconnect_vs_remote_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -918,8 +968,8 @@ class TestDesktopGuiSmoke(unittest.TestCase):
             logger.finish(True, "ok1")
             self.assertIn("FIRST_RUN_LINE", log_path.read_text(encoding="utf-8"))
 
-            # Second run must overwrite the same file (not append or create extra files)
-            logger.start_run("second_action", dry_run=False)
+            # Second run must overwrite the same file when append=False
+            logger.start_run("second_action", dry_run=False, append=False)
             logger.write("SECOND_RUN_LINE")
             logger.finish(False, "err2")
             content = log_path.read_text(encoding="utf-8")
@@ -927,6 +977,29 @@ class TestDesktopGuiSmoke(unittest.TestCase):
             self.assertIn("SECOND_RUN_LINE", content)
             self.assertIn("Status: FAILED", content)
             self.assertEqual(list(Path(td).iterdir()), [log_path])
+
+            # Continuous GUI session mode (append=True) with Tab + Feature metadata, then archive & clear on exit
+            logger.start_run(
+                "third_action",
+                dry_run=True,
+                tab_name="Lock 실행",
+                feature_name="1단계: ABL 검증 + 임시 GPT 적용",
+                append=True,
+            )
+            logger.write("THIRD_RUN_LINE")
+            logger.finish(True, "ok3")
+            sess_content = log_path.read_text(encoding="utf-8")
+            self.assertIn("SECOND_RUN_LINE", sess_content)
+            self.assertIn("Tab    : Lock 실행", sess_content)
+            self.assertIn("Feature: 1단계: ABL 검증 + 임시 GPT 적용", sess_content)
+            self.assertIn("THIRD_RUN_LINE", sess_content)
+
+            archived = logger.archive_and_clear()
+            self.assertIsNotNone(archived)
+            assert archived is not None
+            self.assertEqual(archived.parent, Path(td) / "log")
+            self.assertIn("THIRD_RUN_LINE", archived.read_text(encoding="utf-8"))
+            self.assertEqual(log_path.read_text(encoding="utf-8"), "")
 
     def test_pyside6_main_window_offscreen(self) -> None:
         try:
@@ -1097,11 +1170,23 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 self.assertEqual(win.card_device.objectName(), "DevCardReady")
                 self.assertEqual(win.lbl_ov_edl_port.text(), "EDL 9008: 감지됨 (USB)")
                 win._render_device(
-                    DeviceSnapshot(mode="adb", serial="X", model="TB371FC", verity_mode="enforcing", is_tb371fc=True),
+                    DeviceSnapshot(
+                        mode="adb",
+                        serial="SER999",
+                        model="TB371FC",
+                        slot_suffix="_a",
+                        verity_mode="enforcing",
+                        is_tb371fc=True,
+                    ),
                     [],
                 )
                 self.assertEqual(win.card_device.objectName(), "DevCardReady")
                 self.assertEqual(win.lbl_stock_status.objectName(), "BannerSuccess")
+                self.assertIn("시리얼: SER999\n", win.lbl_ov_dev_detail.text())
+                self.assertTrue(win.btn_unlock_fb.text().startswith("1. "))
+                self.assertTrue(win.btn_unlock_execute.text().startswith("2. "))
+                self.assertTrue(win.btn_lock_fbr.text().startswith("1. "))
+                self.assertTrue(win.btn_lock_verify.text().startswith("2. "))
                 win.close()
 
 

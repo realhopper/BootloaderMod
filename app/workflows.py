@@ -748,6 +748,45 @@ class BootloaderWorkflows:
         )
         return {"restored": True, "backup_start_lba": backup_start_lba}
 
+    def reboot_to_system(self, *, port_override: str = "") -> dict:
+        """Smartly reboot the tablet into normal Android (ZUI) from EDL 9008, Fastboot, or ADB."""
+        self.log("=== [재부팅] 정상 Android(ZUI) 부팅으로 재시작 ===")
+        if self.cfg.dry_run:
+            self.progress(50, "[DRY-RUN] 정상 부팅 재시작 시뮬레이션 중...")
+            self.log("[DRY-RUN] 연결 모드(EDL/Fastboot/ADB)에 맞춰 정상 재부팅 명령을 전송합니다.")
+            self.progress(100, "[DRY-RUN] 정상 부팅 재시작 완료")
+            return {"from_mode": "dry_run", "rebooted": True}
+
+        snap = self.adb.probe_device()
+        if snap.mode == "edl":
+            self.progress(45, "EDL 9008에서 정상 Android 부팅으로 재시작 중...")
+            self.log("[EDL] `reset` 명령을 전송해 EDL 9008에서 정상 부팅으로 전환합니다...")
+            self.edl.ensure_ready(port_override=port_override)
+            self.edl.reset_device()
+            self.progress(100, "EDL → 정상 부팅 명령 전송 완료")
+            self.log("[OK] 재부팅 명령 전송 완료! 순정 ZUI 부팅 후 ADB 연결을 기다려 주세요.")
+            return {"from_mode": "edl", "rebooted": True}
+
+        if snap.mode == "fastboot":
+            self.progress(45, "Fastboot에서 정상 Android 부팅으로 재시작 중...")
+            self.log("[Fastboot] `fastboot reboot` 명령을 전송합니다...")
+            self.adb.fastboot_reboot()
+            self.progress(100, "Fastboot → 정상 부팅 명령 전송 완료")
+            self.log("[OK] 재부팅 명령 전송 완료! 순정 ZUI 부팅 후 ADB 연결을 기다려 주세요.")
+            return {"from_mode": "fastboot", "rebooted": True}
+
+        if snap.mode == "adb":
+            self.progress(45, "ADB에서 정상 재부팅 중...")
+            self.log("[ADB] `adb reboot` 명령을 전송합니다...")
+            self.adb.adb_reboot("")
+            self.progress(100, "ADB 재부팅 명령 전송 완료")
+            return {"from_mode": "adb", "rebooted": True}
+
+        raise RuntimeError(
+            "재부팅할 기기(EDL 9008 / Fastboot / ADB)가 감지되지 않았습니다.\n"
+            "태블릿의 전원 + 볼륨 하(-) 버튼을 8~10초 길게 눌러 수동으로 재부팅해 주세요."
+        )
+
     def verify_device(self) -> dict:
         self.log("=== [최종 검증] 부트로더 잠금 / Verified Boot 상태 확인 ===")
         snap = self.adb.probe_device()
