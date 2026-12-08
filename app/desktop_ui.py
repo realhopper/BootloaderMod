@@ -756,9 +756,9 @@ class PostLockGuideDialog(QDialog):
         lbl_steps = QLabel(
             "1. 태블릿 화면에서 볼륨 키로 'LOCK THE BOOTLOADER'를 선택하고 전원 키로 승인하세요.\n"
             "2. 공장 초기화 후 언락 경고 없이 순정 ZUI로 정상 부팅되는지 확인하세요.\n"
-            "3. 부팅 후 USB 디버깅(ADB)을 연결하거나, 전원 종료 후 볼륨 상(+) 3~5초 유지 + USB로 "
-            "EDL 9008에 진입하면 기기가 자동 감지되어 이 안내 창이 닫힙니다.\n"
-            "4. 창이 닫히면 바로 '3단계: 원본 LUN 0 GPT 복원' 버튼을 눌러 rawdump를 원복하세요."
+            "3. 부팅 후 USB 디버깅(ADB)을 연결하면 자동 감지되어 이 안내 창이 닫힙니다.\n"
+            "   (ADB 연결이 어렵다면 전원 종료 후 볼륨 상(+) 3~5초 유지 + USB로 EDL 9008 진입도 가능)\n"
+            "4. 창이 닫히면 바로 '3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)'을 눌러 rawdump를 원복하세요."
         )
         lbl_steps.setObjectName("BodyText")
         lbl_steps.setWordWrap(True)
@@ -1327,7 +1327,7 @@ class MainWindow(QMainWindow):
 
         a1 = QHBoxLayout()
         a1.setSpacing(8)
-        self.btn_unlock_backup = QPushButton("1. 기기 확인 && 전체 백업 시작")
+        self.btn_unlock_backup = QPushButton("1. 기기 확인 && 전체 백업 (ADB → EDL)")
         self.btn_unlock_backup.setObjectName("BtnBlue")
         self.btn_unlock_backup.clicked.connect(self._on_unlock_backup)
         self.btn_unlock_edl = QPushButton("2. 정상 부팅 (EDL → Android)")
@@ -1468,7 +1468,7 @@ class MainWindow(QMainWindow):
         self.btn_check_stock = QPushButton("1. 순정 상태 점검")
         self.btn_check_stock.setObjectName("BtnBlack")
         self.btn_check_stock.clicked.connect(self._on_check_stock)
-        self.btn_restore_stock = QPushButton("2. 순정 ZUI 복구 (EDL)")
+        self.btn_restore_stock = QPushButton("2. 순정 ZUI 복구 (ADB → EDL)")
         self.btn_restore_stock.setObjectName("BtnBlue")
         self.btn_restore_stock.clicked.connect(self._on_restore_stock)
         btn_next_lock = QPushButton("3. Lock 실행으로 →")
@@ -1498,11 +1498,11 @@ class MainWindow(QMainWindow):
         c1, v1 = _make_card(
             "실기기 ABL 검증 & 임시 proinfo GPT 적용",
             right_widget=_make_step_badge("1단계", blue=True),
-            desc="EDL 9008에서 실기기 abl을 검증하고 미사용 rawdump 이름만 임시로 proinfo로 변경한 GPT를 기록합니다.",
+            desc="ADB 연결 상태에서 실행하면 자동으로 EDL 9008로 진입해 실기기 abl을 검증하고 임시 proinfo GPT를 기록합니다. (수동 EDL 가능)",
             compact=True,
         )
         v1.addStretch(1)
-        self.btn_lock_prepare = QPushButton("1단계: ABL 검증 + 임시 GPT 적용")
+        self.btn_lock_prepare = QPushButton("1단계: ABL 검증 + 임시 GPT 적용 (ADB → EDL)")
         self.btn_lock_prepare.setObjectName("BtnBlue")
         self.btn_lock_prepare.clicked.connect(self._on_relock_prepare)
         self._lock_tab_buttons.append(self.btn_lock_prepare)
@@ -1544,11 +1544,11 @@ class MainWindow(QMainWindow):
         c3, v3 = _make_card(
             "원본 LUN 0 GPT 원복 (EDL 9008)",
             right_widget=self.badge_lock_step3,
-            desc="잠금 후 언락 경고 없이 부팅되면 전원을 끄고 볼륨 상(+)을 3~5초 유지하며 USB 연결해 9008로 진입한 뒤 원본 GPT를 복원합니다.",
+            desc="잠금 후 순정 ZUI 부팅 및 ADB 연결 상태에서 실행하면 자동으로 EDL 9008로 진입해 원본 LUN 0 GPT(rawdump)를 복원합니다. (수동 EDL 가능)",
             compact=True,
         )
         v3.addStretch(1)
-        self.btn_lock_restore = QPushButton("3단계: 원본 LUN 0 GPT 복원")
+        self.btn_lock_restore = QPushButton("3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)")
         self.btn_lock_restore.setObjectName("BtnBlue")
         self.btn_lock_restore.clicked.connect(self._on_relock_restore)
         self._lock_tab_buttons.append(self.btn_lock_restore)
@@ -2325,7 +2325,7 @@ class MainWindow(QMainWindow):
             lambda log, prog: BootloaderWorkflows(self.cfg, log=log, progress=prog).unlock_backup(
                 port_override=port, slot_override=slot, sn_img_path=sn
             ),
-            feature_name="1. 기기 확인 & 전체 백업 시작",
+            feature_name="1. 기기 확인 & 전체 백업 (ADB → EDL)",
         )
 
     def _on_unlock_execute(self) -> None:
@@ -2402,7 +2402,7 @@ class MainWindow(QMainWindow):
                 firmware_dir=fw_dir,
                 port_override=port,
             ),
-            feature_name="2. 순정 ZUI 복구 (EDL)",
+            feature_name="2. 순정 ZUI 복구 (ADB → EDL)",
         )
 
     def _on_relock_prepare(self) -> None:
@@ -2424,7 +2424,7 @@ class MainWindow(QMainWindow):
                 port_override=port,
                 allow_digest_mismatch=True,
             ),
-            feature_name="1단계: ABL 검증 + 임시 GPT 적용",
+            feature_name="1단계: ABL 검증 + 임시 GPT 적용 (ADB → EDL)",
         )
 
     def _on_relock_lock(self) -> None:
@@ -2468,7 +2468,7 @@ class MainWindow(QMainWindow):
             lambda log, prog: BootloaderWorkflows(self.cfg, log=log, progress=prog).relock_restore(
                 session_dir=sdir, port_override=port
             ),
-            feature_name="3단계: 원본 LUN 0 GPT 복원",
+            feature_name="3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)",
         )
 
     def _on_verify(self) -> None:
