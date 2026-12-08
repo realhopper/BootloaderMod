@@ -564,6 +564,60 @@ class TestEndToEndWorkflows(unittest.TestCase):
                 wf.unlock_backup()
             self.assertIn("TB371FC", str(ctx.exception))
 
+    def test_relock_recovers_when_backup_and_device_already_have_proinfo_and_slot_a(self) -> None:
+        """If a prior Lock skipped Step 3 (leaving 'proinfo' in LUN 0 GPT) and slot switched to _a,
+        Lock Step 1 must verify abl_a/abl_b, reconstruct original 'rawdump' GPT, and Step 3 must restore 'rawdump'."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            cfg = ToolConfig(backups_dir=str(d / "backups"), dry_run=False)
+            abl_bytes = build_synthetic_abl_elf()
+            fake_edl = FakeEdlBackend(cfg, abl_bytes)
+
+            # Simulate device already left with 'proinfo' instead of 'rawdump' in LUN 0 GPT
+            m0, b0, bak_start = fake_edl.lun_gpts[0]
+            (d / "m0.bin").write_bytes(m0)
+            (d / "b0.bin").write_bytes(b0)
+            patch_lun0_gpt_for_proinfo(d / "m0.bin", d / "b0.bin", d / "pm0.bin", d / "pb0.bin")
+            fake_edl.lun_gpts[0] = ((d / "pm0.bin").read_bytes(), (d / "pb0.bin").read_bytes(), bak_start)
+
+            # 1) Create backup while LUN 0 already has 'proinfo' and active slot is _a
+            fake_adb = FakeAdbFastboot(
+                DeviceSnapshot(
+                    mode="adb",
+                    serial="TESTSER123",
+                    model="Lenovo TB371FC",
+                    slot_suffix="_a",
+                    verity_mode="enforcing",
+                    is_tb371fc=True,
+                )
+            )
+            wf = BootloaderWorkflows(cfg, adb_client=fake_adb, edl_backend=fake_edl)
+            with mock.patch("app.workflows._wait_for_edl", return_value=None):
+                ub_res = wf.unlock_backup()
+            sdir = Path(ub_res["session_dir"])
+
+            # 2) Run Lock Step 1 directly from EDL 9008 (no ADB) -> verifies BOTH abl_a & abl_b and recovers rawdump!
+            fake_adb.snapshot = DeviceSnapshot(mode="edl", edl_name="QUSB_BULK_CID:0412_SN:A1B2C3D4", is_tb371fc=True)
+            rp_res = wf.relock_prepare(session_dir=str(sdir))
+            self.assertTrue(rp_res["already_proinfo"])
+            self.assertTrue(rp_res["abl_check"]["compatible"])
+            state = json.loads((sdir / "relock_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["verified_slots"], ["a", "b"])
+            self.assertFalse(state["restored"])
+            sessions_before = list_backup_sessions(Path(cfg.backups_dir))
+            self.assertTrue(sessions_before[0]["gpt_restore_pending"])
+
+            # 3) Run Lock Step 3 -> restores genuine 'rawdump' back to live LUN 0 GPT & clears pending flag!
+            rr_res = wf.relock_restore(session_dir=str(sdir))
+            self.assertTrue(rr_res["restored"])
+            restored_m, restored_b, _ = fake_edl.lun_gpts[0]
+            _, _, restored_entries = validate_gpt_pair(restored_m, restored_b)
+            self.assertIn("rawdump", [e.name for e in restored_entries])
+            self.assertNotIn("proinfo", [e.name for e in restored_entries])
+            sessions_after = list_backup_sessions(Path(cfg.backups_dir))
+            self.assertFalse(sessions_after[0]["gpt_restore_pending"])
+            self.assertTrue(sessions_after[0]["gpt_restored"])
+
     def test_fastboot_usb_disconnect_vs_remote_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
@@ -575,19 +629,38 @@ class TestEndToEndWorkflows(unittest.TestCase):
             logs: list[str] = []
             client = AdbFastbootClient(cfg, log=logs.append)
 
-            # 1) USB endpoint shutdown during oem unlock-go -> accepted cleanly
-            def _fake_unlock(cmd, **kwargs):
+            # 1) USB endpoint shutdown during oem unlock-go (Linux + multi-locale Windows Win32 codes)
+            for err_msg in (
+                "FAILED (reap_urb(0) failed: urb returned error: Cannot send after transport endpoint shutdown)",
+                "FAILED (AdbWriteEndpointSync failed: 없는 장치를 지정했습니다. (433))",
+                "FAILED (AdbWriteEndpointSync failed: 存在しないデバイスを指定しました。 (433))",
+                "FAILED (AdbReadEndpointSync failed: The device is not connected. (1167))",
+                "FAILED (AdbWriteEndpointSync failed: The I/O operation has been aborted. (995))",
+            ):
+                logs.clear()
+
+                def _fake_unlock(cmd, _msg=err_msg, **kwargs):
+                    if "unlock-go" in cmd:
+                        return mock.Mock(returncode=1, stdout="", stderr=_msg)
+                    return mock.Mock(returncode=0, stdout="", stderr="OKAY")
+
+                with mock.patch("app.device.run_process", side_effect=_fake_unlock):
+                    client.fastboot_unlock_with_sn(sn)
+                self.assertTrue(any("정상 동작" in l for l in logs))
+
+            # 1b) Unknown Win32 error code (e.g. access denied 5) must STILL raise RuntimeError
+            def _fake_unlock_err5(cmd, **kwargs):
                 if "unlock-go" in cmd:
                     return mock.Mock(
                         returncode=1,
                         stdout="",
-                        stderr="FAILED (reap_urb(0) failed: urb returned error: Cannot send after transport endpoint shutdown)",
+                        stderr="FAILED (AdbWriteEndpointSync failed: Access is denied. (5))",
                     )
                 return mock.Mock(returncode=0, stdout="", stderr="OKAY")
 
-            with mock.patch("app.device.run_process", side_effect=_fake_unlock):
-                client.fastboot_unlock_with_sn(sn)
-            self.assertTrue(any("정상 동작" in l for l in logs))
+            with mock.patch("app.device.run_process", side_effect=_fake_unlock_err5):
+                with self.assertRaises(RuntimeError):
+                    client.fastboot_unlock_with_sn(sn)
 
             # 2) Genuine remote bootloader rejection on flashing lock -> still raises RuntimeError
             def _fake_lock_reject(cmd, **kwargs):
@@ -858,7 +931,7 @@ class TestDesktopGuiSmoke(unittest.TestCase):
     def test_pyside6_main_window_offscreen(self) -> None:
         try:
             from PySide6.QtWidgets import QApplication, QScrollArea
-            from app.desktop_ui import MainWindow
+            from app.desktop_ui import MainWindow, PostLockGuideDialog
         except ImportError:
             self.skipTest("PySide6 not installed in this Python interpreter")
 
@@ -948,6 +1021,42 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 self.assertTrue(win.btn_lock_execute.isEnabled())
                 self.assertTrue(win.chk_relock_confirm.isEnabled())
                 self.assertIn("SER1_20261207", win.lbl_lock_session_info.text())
+                self.assertFalse(win._gpt_restore_pending)
+                self.assertEqual(win.badge_lock_step3.objectName(), "StepBadgeBlue")
+
+                # Simulate Lock Step 1 done (restored=False) -> banner visible ONLY on Lock 실행 tab (3)
+                (sdir / "relock_state.json").write_text(json.dumps({"restored": False}), encoding="utf-8")
+                win.switch_page(0)
+                win._refresh_local_state()
+                self.assertTrue(win._gpt_restore_pending)
+                self.assertEqual(win.badge_lock_step3.objectName(), "StepBadgeDanger")
+                self.assertIn("원복 필요", win.badge_lock_step3.text())
+                self.assertTrue(win.lbl_device_warn.isHidden())
+                win.switch_page(3)
+                self.assertFalse(win.lbl_device_warn.isHidden())
+                self.assertIn("3단계", win.lbl_device_warn.text())
+
+                # PostLockGuideDialog stays locked until TB371FC ADB or EDL 9008 connects
+                dlg_cfg = ToolConfig(dry_run=False)
+                dlg = PostLockGuideDialog(dlg_cfg, win, auto_poll=False)
+                self.assertFalse(dlg._unlocked_to_close)
+                self.assertFalse(dlg.btn_proceed.isEnabled())
+                dlg.reject()
+                self.assertFalse(dlg._unlocked_to_close)
+                dlg._on_probed(DeviceSnapshot(mode="fastboot", serial="SER1", is_tb371fc=True), [])
+                self.assertFalse(dlg._unlocked_to_close)
+                dlg._on_probed(DeviceSnapshot(mode="adb", serial="SER1", model="TB371FC", is_tb371fc=True), [])
+                self.assertTrue(dlg._unlocked_to_close)
+                self.assertTrue(dlg.btn_proceed.isEnabled())
+                dlg.close()
+
+                # Simulate Lock Step 3 done (restored=True) -> banner clears + green Step 3 badge
+                (sdir / "relock_state.json").write_text(json.dumps({"restored": True}), encoding="utf-8")
+                win._refresh_local_state()
+                self.assertFalse(win._gpt_restore_pending)
+                self.assertEqual(win.badge_lock_step3.objectName(), "StepBadgeGreen")
+                self.assertTrue(win.lbl_device_warn.isHidden())
+                win.switch_page(0)
 
                 # Verify uniform stack & terminal height across ALL 5 tabs, and vertical resize grows ONLY terminal
                 win.show()
@@ -981,6 +1090,12 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 )
                 self.assertEqual(win.card_device.objectName(), "DevCardReady")
                 self.assertEqual(win.lbl_stock_status.objectName(), "BannerDanger")
+                win._render_device(
+                    DeviceSnapshot(mode="edl", edl_name="QUSB_BULK_CID:0412_SN:A1B2C3D4", is_tb371fc=True),
+                    [{"port": "", "name": "QUSB_BULK_CID:0412_SN:A1B2C3D4", "device_id": "VID_05C6&PID_9008"}],
+                )
+                self.assertEqual(win.card_device.objectName(), "DevCardReady")
+                self.assertEqual(win.lbl_ov_edl_port.text(), "EDL 9008: 감지됨 (USB)")
                 win._render_device(
                     DeviceSnapshot(mode="adb", serial="X", model="TB371FC", verity_mode="enforcing", is_tb371fc=True),
                     [],

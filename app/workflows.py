@@ -455,14 +455,12 @@ class BootloaderWorkflows:
                 "(전원을 끄고 볼륨 상(+) 버튼을 누른 채 USB 연결)"
             )
 
-        if not slot:
-            slot = "b"
-            self.log("[INFO] 활성 슬롯을 ADB로 읽지 못해 기본 슬롯 'b'로 abl을 검증합니다.")
-
-        # Resolve or create backup session
+        # Resolve or create backup session (accepts already-proinfo GPT so prior incomplete Lock can recover)
         if session_dir:
             sdir = Path(session_dir)
-            orig_main, orig_bak, backup_start_lba, manifest = verify_session_lun0_backup(sdir)
+            orig_main, orig_bak, backup_start_lba, manifest = verify_session_lun0_backup(
+                sdir, allow_proinfo_state=True
+            )
             self.log(f"[백업 확인] 기존 백업 세션 LUN 0 GPT 무결성 검증 통과: {sdir.name}")
         else:
             self.log("[INFO] 선택한 기존 백업이 없어 현재 기기에서 새 백업 세션을 먼저 생성합니다...")
@@ -470,14 +468,30 @@ class BootloaderWorkflows:
                 self.edl,
                 Path(self.cfg.backups_dir),
                 serial=snap.serial or "TB371FC",
-                active_slot=slot,
+                active_slot=slot or "a",
                 include_device_unique=True,
                 port_override=port_override,
                 log=self.log,
             )
             if self.cfg.dry_run:
                 return {"session_dir": str(sdir), "dry_run": True}
-            orig_main, orig_bak, backup_start_lba, manifest = verify_session_lun0_backup(sdir)
+            orig_main, orig_bak, backup_start_lba, manifest = verify_session_lun0_backup(
+                sdir, allow_proinfo_state=True
+            )
+
+        manifest_slot = str(manifest.get("active_slot") or "").strip().lstrip("_").lower()
+        if slot:
+            slots_to_check = [slot]
+        else:
+            # EDL-only start: check BOTH abl_a and abl_b (starting with backup's slot) so slot swaps are safe
+            if manifest_slot == "b":
+                slots_to_check = ["b", "a"]
+            else:
+                slots_to_check = ["a", "b"]
+            slot = slots_to_check[0]
+            self.log(
+                f"[INFO] EDL 직접 진입 — 슬롯 변경에 대비해 abl_{slots_to_check[0]} / abl_{slots_to_check[1]} 호환성을 모두 검증합니다."
+            )
 
         if self.cfg.dry_run:
             self.log("[DRY-RUN] 실기기 abl 검증 및 임시 LUN 0 GPT 기록 시뮬레이션 완료")
@@ -486,58 +500,106 @@ class BootloaderWorkflows:
         self.progress(35, "EDL 9008 연결 및 실기기 LUN 0 GPT 검증 중...")
         self.edl.ensure_ready(port_override=port_override)
 
-        # Live safety cross-check: dump live LUN 0 Primary GPT & live abl_<slot>
+        # Live safety cross-check: dump live LUN 0 Primary/Backup GPT & live abl
         live_dir = sdir / "relock_work"
         live_dir.mkdir(parents=True, exist_ok=True)
         live_main = live_dir / "live-gpt-main-lun0.bin"
         live_bak = live_dir / "live-gpt-backup-lun0.bin"
         live_lun4_main = live_dir / "live-gpt-main-lun4.bin"
-        live_abl = live_dir / f"live-abl_{slot}.bin"
 
         self.log("[실기기 검증] 현재 LUN 0 GPT 읽는 중...")
         self.edl.read_sectors(0, 0, PRIMARY_GPT_SECTORS, live_main)
         live_m_hdr, _ = parse_primary_gpt_entries(live_main.read_bytes())
         live_bak_start = live_m_hdr["bak_lba"] - (BACKUP_GPT_SECTORS - 1)
         self.edl.read_sectors(0, live_bak_start, BACKUP_GPT_SECTORS, live_bak)
-        validate_gpt_pair(live_main.read_bytes(), live_bak.read_bytes())
+        _, _, live_entries = validate_gpt_pair(live_main.read_bytes(), live_bak.read_bytes())
+        live_names = {e.name for e in live_entries}
 
-        if sha256_file(live_main) != sha256_file(orig_main):
-            self.log(
-                "[WARN] 현재 기기의 LUN 0 Primary GPT가 선택한 백업과 다릅니다. "
-                "현재 시점의 원본을 별도 보존하여 안전하게 작업합니다."
-            )
-            orig_main = live_main
-            orig_bak = live_bak
-            backup_start_lba = live_bak_start
+        _, _, bak_entries = validate_gpt_pair(orig_main.read_bytes(), orig_bak.read_bytes())
+        bak_names = {e.name for e in bak_entries}
 
-        self.log(f"[실기기 검증] 현재 LUN 4 GPT 및 abl_{slot} 덤프 중...")
+        self.log("[실기기 검증] 현재 LUN 4 GPT 및 실기기 abl 덤프 중...")
         self.edl.read_sectors(4, 0, PRIMARY_GPT_SECTORS, live_lun4_main)
         _, lun4_entries = parse_primary_gpt_entries(live_lun4_main.read_bytes())
-        abl_entry = next((e for e in lun4_entries if e.name == f"abl_{slot}"), None)
-        if abl_entry is None:
-            raise RuntimeError(f"LUN 4 GPT에서 abl_{slot} 파티션을 찾을 수 없습니다.")
-        self.edl.read_sectors(4, abl_entry.start_lba, abl_entry.sectors, live_abl)
 
-        self.progress(65, f"실기기 abl_{slot} 호환성 검증 중...")
-        abl_info = verify_abl_proinfo_mechanism(live_abl)
-        self.log(
-            f"[OK] 실기기 abl_{slot} 호환성 검증 통과! "
-            f"(prc={abl_info['prc_xrefs']}, proinfo={abl_info['proinfo_xrefs']}, 0x19000=True)"
-        )
+        abl_info: dict[str, Any] = {}
+        verified_slots: list[str] = []
+        for s_cand in slots_to_check:
+            abl_entry = next((e for e in lun4_entries if e.name == f"abl_{s_cand}"), None)
+            if abl_entry is None:
+                if len(slots_to_check) == 1:
+                    raise RuntimeError(f"LUN 4 GPT에서 abl_{s_cand} 파티션을 찾을 수 없습니다.")
+                continue
+            live_abl = live_dir / f"live-abl_{s_cand}.bin"
+            self.edl.read_sectors(4, abl_entry.start_lba, abl_entry.sectors, live_abl)
+            self.progress(65, f"실기기 abl_{s_cand} 호환성 검증 중...")
+            info_s = verify_abl_proinfo_mechanism(live_abl)
+            self.log(
+                f"[OK] 실기기 abl_{s_cand} 호환성 검증 통과! "
+                f"(prc={info_s['prc_xrefs']}, proinfo={info_s['proinfo_xrefs']}, 0x19000=True)"
+            )
+            verified_slots.append(s_cand)
+            if not abl_info:
+                abl_info = info_s
+        if not verified_slots:
+            raise RuntimeError("LUN 4 GPT에서 검증 가능한 abl_a / abl_b 파티션을 찾을 수 없습니다.")
 
-        # Generate & verify temporary proinfo GPT
-        temp_main = live_dir / "temp-gpt-main-lun0-proinfo.bin"
-        temp_bak = live_dir / "temp-gpt-backup-lun0-proinfo.bin"
-        patch_info = patch_lun0_gpt_for_proinfo(orig_main, orig_bak, temp_main, temp_bak)
-        self.log(
-            f"[OK] 임시 LUN 0 GPT 생성 완료 (entry[{patch_info['entry_index']}] rawdump -> proinfo, "
-            f"diff={patch_info['primary_diff_bytes']}B, arr_crc={patch_info['array_crc']})"
-        )
+        # Determine original rawdump GPT & whether temporary proinfo GPT is already live
+        already_proinfo_live = "rawdump" not in live_names and "proinfo" in live_names
+        if already_proinfo_live:
+            self.log(
+                "[INFO] 현재 실기기 LUN 0 GPT에 이미 임시 'proinfo'가 적용되어 있습니다 "
+                "(이전 Lock 3단계 원복이 미완료된 상태)."
+            )
+            if "rawdump" not in bak_names:
+                rec_main = live_dir / "reconstructed-orig-gpt-main-lun0.bin"
+                rec_bak = live_dir / "reconstructed-orig-gpt-backup-lun0.bin"
+                rev_info = patch_lun0_gpt_for_proinfo(
+                    live_main,
+                    live_bak,
+                    rec_main,
+                    rec_bak,
+                    source_partition="proinfo",
+                    target_partition="rawdump",
+                )
+                self.log(
+                    f"[복구 준비] 현재 proinfo GPT로부터 원본 rawdump 복원본을 자동 생성했습니다 "
+                    f"(entry[{rev_info['entry_index']}] proinfo -> rawdump, diff={rev_info['primary_diff_bytes']}B)."
+                )
+                orig_main = rec_main
+                orig_bak = rec_bak
+                backup_start_lba = live_bak_start
+            patch_info = {
+                "already_applied": True,
+                "backup_start_lba": backup_start_lba,
+            }
+        elif "rawdump" in live_names:
+            if "rawdump" not in bak_names or sha256_file(live_main) != sha256_file(orig_main):
+                self.log(
+                    "[WARN] 현재 기기의 LUN 0 Primary GPT가 선택한 백업과 다릅니다. "
+                    "현재 시점의 원본(rawdump 포함)을 별도 보존하여 안전하게 작업합니다."
+                )
+                orig_main = live_main
+                orig_bak = live_bak
+                backup_start_lba = live_bak_start
+
+            # Generate & verify temporary proinfo GPT
+            temp_main = live_dir / "temp-gpt-main-lun0-proinfo.bin"
+            temp_bak = live_dir / "temp-gpt-backup-lun0-proinfo.bin"
+            patch_info = patch_lun0_gpt_for_proinfo(orig_main, orig_bak, temp_main, temp_bak)
+            self.log(
+                f"[OK] 임시 LUN 0 GPT 생성 완료 (entry[{patch_info['entry_index']}] rawdump -> proinfo, "
+                f"diff={patch_info['primary_diff_bytes']}B, arr_crc={patch_info['array_crc']})"
+            )
+        else:
+            raise ValueError("실기기 LUN 0 GPT에 'rawdump' 또는 'proinfo' 파티션이 없습니다!")
 
         # Save relock state BEFORE writing so restore always knows exact restore files & LBA
         state = {
             "prepared_at": datetime.datetime.now().isoformat(),
-            "slot": slot,
+            "restored": False,
+            "slot": verified_slots[0],
+            "verified_slots": verified_slots,
             "orig_main": str(orig_main),
             "orig_bak": str(orig_bak),
             "orig_main_sha256": sha256_file(orig_main),
@@ -549,6 +611,21 @@ class BootloaderWorkflows:
         (sdir / "relock_state.json").write_text(
             json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
         )
+
+        if already_proinfo_live:
+            self.progress(100, "임시 proinfo GPT 이미 적용됨 (바로 2단계 진행 가능)")
+            self.log(
+                "\n[완료] 실기기 ABL 검증 통과! 이미 임시 proinfo GPT가 적용된 상태이므로 중복 기록을 생략했습니다.\n"
+                "다음 단계:\n"
+                "1. 태블릿 전원 + 볼륨 하(-) 버튼을 8~10초 길게 눌러 Fastboot(Bootloader)로 진입하세요.\n"
+                "2. Lock 2단계('fastboot flashing lock 실행') 후, 반드시 3단계('원본 LUN 0 GPT 복원')로 rawdump를 원복하세요."
+            )
+            return {
+                "session_dir": str(sdir),
+                "patch_info": patch_info,
+                "abl_check": abl_info,
+                "already_proinfo": True,
+            }
 
         self.progress(85, "임시 proinfo LUN 0 GPT 기록 중...")
         self.log("[EDL 기록] 임시 LUN 0 Primary GPT 기록 중 (sector 0)...")
@@ -615,7 +692,24 @@ class BootloaderWorkflows:
             if not any(e.name == "rawdump" for e in entries):
                 raise ValueError("복원 파일에 원본 'rawdump'가 없습니다. 복원을 중단합니다.")
         else:
-            orig_main, orig_bak, backup_start_lba, _ = verify_session_lun0_backup(sdir)
+            orig_main, orig_bak, backup_start_lba, _ = verify_session_lun0_backup(
+                sdir, allow_proinfo_state=True
+            )
+            _, _, bak_entries = validate_gpt_pair(orig_main.read_bytes(), orig_bak.read_bytes())
+            if not any(e.name == "rawdump" for e in bak_entries):
+                rec_dir = sdir / "relock_work"
+                rec_main = rec_dir / "reconstructed-orig-gpt-main-lun0.bin"
+                rec_bak = rec_dir / "reconstructed-orig-gpt-backup-lun0.bin"
+                patch_lun0_gpt_for_proinfo(
+                    orig_main,
+                    orig_bak,
+                    rec_main,
+                    rec_bak,
+                    source_partition="proinfo",
+                    target_partition="rawdump",
+                )
+                self.log("[복구 준비] 백업된 proinfo GPT에서 원본 rawdump 복원본을 자동 생성했습니다.")
+                orig_main, orig_bak = rec_main, rec_bak
 
         self.log(
             f"[무결성 검증 통과] 원본 LUN 0 GPT 확인 완료 (backup_start_lba={backup_start_lba}, rawdump 존재)"
@@ -636,6 +730,16 @@ class BootloaderWorkflows:
         self.progress(75, f"원본 LUN 0 Backup GPT 기록 중 (sector {backup_start_lba})...")
         self.log(f"[EDL 복원] 원본 LUN 0 Backup GPT 기록 중 (sector {backup_start_lba})...")
         self.edl.write_sectors(0, backup_start_lba, orig_bak)
+
+        if state_path.is_file():
+            try:
+                st_upd = json.loads(state_path.read_text(encoding="utf-8"))
+                st_upd["restored"] = True
+                st_upd["restored_at"] = datetime.datetime.now().isoformat()
+                state_path.write_text(json.dumps(st_upd, indent=2, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
         self.progress(100, "원본 LUN 0 GPT 복원 완료")
 
         self.log(

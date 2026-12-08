@@ -424,6 +424,11 @@ class AdbFastbootClient:
         # Never treat an explicit bootloader rejection ("remote: ...") as success
         if "remote:" in low:
             return False
+        # Language-independent Windows AdbWinApi USB disconnect Win32 error codes:
+        # 433=ERROR_NO_SUCH_DEVICE, 1167=ERROR_DEVICE_NOT_CONNECTED,
+        # 995=ERROR_OPERATION_ABORTED, 31=ERROR_GEN_FAILURE, 22=ERROR_BAD_COMMAND
+        if re.search(r"adb(?:write|read)endpointsync failed:.*\((?:433|1167|995|31|22)\)", low):
+            return True
         disconnect_markers = (
             "cannot send after transport endpoint shutdown",
             "reap_urb",

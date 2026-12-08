@@ -9,13 +9,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QPointF, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QPointF, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -225,6 +226,26 @@ QLabel#StepBadge {
 QLabel#StepBadgeBlue {
     background-color: #eef2ff;
     color: #3b5bfd;
+    border: none;
+    border-radius: 8px;
+    padding: 3px 10px;
+    max-height: 24px;
+    font-size: 12px;
+    font-weight: 400;
+}
+QLabel#StepBadgeDanger {
+    background-color: #fef2f2;
+    color: #dc2626;
+    border: none;
+    border-radius: 8px;
+    padding: 3px 10px;
+    max-height: 24px;
+    font-size: 12px;
+    font-weight: 400;
+}
+QLabel#StepBadgeGreen {
+    background-color: #ecfdf5;
+    color: #059669;
     border: none;
     border-radius: 8px;
     padding: 3px 10px;
@@ -613,6 +634,158 @@ def _ensure_checkmark_png() -> str:
     return out.as_posix()
 
 
+class PostLockGuideDialog(QDialog):
+    """Modal post-Lock dialog that stays open until ADB (TB371FC) or EDL 9008 reconnects,
+    ensuring the user does not forget Step 3 (original LUN 0 GPT restore).
+    Includes a confirmed emergency force-close button so users can never get trapped.
+    """
+
+    def __init__(self, cfg: ToolConfig, parent: QWidget | None = None, *, auto_poll: bool = True):
+        super().__init__(parent)
+        self.cfg = cfg
+        self._unlocked_to_close = bool(cfg.dry_run)
+        self._probe: ProbeThread | None = None
+
+        self.setWindowTitle("부트로더 Lock 완료 — 3단계(원본 GPT 원복) 필수 안내")
+        self.setModal(True)
+        self.setMinimumSize(600, 340)
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 20, 22, 18)
+        lay.setSpacing(12)
+
+        lbl_title = QLabel("잠금 완료 후 반드시 3단계(원본 LUN 0 GPT 복원)를 실행하세요")
+        lbl_title.setObjectName("CardTitle")
+        lbl_title.setWordWrap(True)
+        lay.addWidget(lbl_title)
+
+        guide_box = QFrame()
+        guide_box.setObjectName("SubCard")
+        guide_box.setAttribute(Qt.WA_StyledBackground, True)
+        gv = QVBoxLayout(guide_box)
+        gv.setContentsMargins(14, 12, 14, 12)
+        gv.setSpacing(6)
+        lbl_steps = QLabel(
+            "1. 태블릿 화면에서 볼륨 키로 'LOCK THE BOOTLOADER'를 선택하고 전원 키로 승인하세요.\n"
+            "2. 공장 초기화 후 언락 경고 없이 순정 ZUI로 정상 부팅되는지 확인하세요.\n"
+            "3. 부팅 후 USB 디버깅(ADB)을 연결하거나, 전원 종료 후 볼륨 상(+) 3~5초 유지 + USB로 "
+            "EDL 9008에 진입하면 기기가 자동 감지되어 이 안내 창이 닫힙니다.\n"
+            "4. 창이 닫히면 바로 '3단계: 원본 LUN 0 GPT 복원' 버튼을 눌러 rawdump를 원복하세요."
+        )
+        lbl_steps.setObjectName("BodyText")
+        lbl_steps.setWordWrap(True)
+        lbl_steps.setMinimumHeight(112)
+        gv.addWidget(lbl_steps)
+        lay.addWidget(guide_box, 1)
+
+        self.lbl_state = QLabel(
+            "✓ Dry-Run 모드입니다. 확인을 눌러 3단계로 이동하세요."
+            if cfg.dry_run
+            else "기기 연결 대기 중... (순정 부팅 후 ADB 연결 또는 EDL 9008 진입 시 자동으로 닫힙니다)"
+        )
+        self.lbl_state.setObjectName("BannerSuccess" if cfg.dry_run else "BannerWarn")
+        self.lbl_state.setWordWrap(True)
+        lay.addWidget(self.lbl_state)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+        self.btn_force_close = QPushButton("강제 닫기 (예외 시)")
+        self.btn_force_close.setObjectName("BtnSoft")
+        self.btn_force_close.clicked.connect(self._on_force_close)
+
+        self.btn_proceed = QPushButton("확인 — 3단계 진행하기" if cfg.dry_run else "ADB / EDL 연결 대기 중...")
+        self.btn_proceed.setObjectName("BtnBlue")
+        self.btn_proceed.setEnabled(self._unlocked_to_close)
+        self.btn_proceed.clicked.connect(self._accept_and_close)
+
+        btn_row.addWidget(self.btn_force_close)
+        btn_row.addStretch(1)
+        btn_row.addWidget(self.btn_proceed)
+        lay.addLayout(btn_row)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(2000)
+        self._timer.timeout.connect(self._poll_once)
+        if auto_poll and not cfg.dry_run:
+            self._timer.start()
+            QTimer.singleShot(600, self._poll_once)
+
+    def _poll_once(self) -> None:
+        if self._unlocked_to_close:
+            return
+        if self._probe and self._probe.isRunning():
+            return
+        self._probe = ProbeThread(self.cfg)
+        self._probe.probed.connect(self._on_probed)
+        self._probe.start()
+
+    def _on_probed(self, snap: DeviceSnapshot, _edl_devs: list[dict]) -> None:
+        if self._unlocked_to_close:
+            return
+        if snap.mode == "adb" and snap.is_tb371fc:
+            self._mark_connected(f"✓ TB371FC ADB 연결 감지됨 ({snap.serial}) — 창을 닫고 3단계로 이동합니다.")
+        elif snap.mode == "edl":
+            self._mark_connected("✓ EDL 9008 연결 감지됨 — 창을 닫고 3단계(원본 LUN 0 GPT 복원)로 이동합니다.")
+        elif snap.mode == "adb_unready":
+            self.lbl_state.setText(
+                f"USB 연결 감지됨 ({snap.adb_state}) — 태블릿 화면에서 'USB 디버깅 허용'을 승인해 주세요."
+            )
+        elif snap.mode == "fastboot":
+            self.lbl_state.setText(
+                "현재 Fastboot 상태입니다 — 태블릿 화면에서 'LOCK THE BOOTLOADER' 승인 후 재부팅을 기다려 주세요."
+            )
+
+    def _mark_connected(self, msg: str) -> None:
+        self._unlocked_to_close = True
+        self._timer.stop()
+        self.lbl_state.setObjectName("BannerSuccess")
+        self.lbl_state.style().unpolish(self.lbl_state)
+        self.lbl_state.style().polish(self.lbl_state)
+        self.lbl_state.setText(msg)
+        self.btn_proceed.setText("확인 — 3단계 진행하기")
+        self.btn_proceed.setEnabled(True)
+        QTimer.singleShot(700, self._accept_and_close)
+
+    def _on_force_close(self) -> None:
+        if self._unlocked_to_close:
+            self._accept_and_close()
+            return
+        ans = QMessageBox.question(
+            self,
+            "안내 창 강제 닫기 확인",
+            "아직 태블릿(ADB 또는 EDL 9008)이 감지되지 않았습니다.\n"
+            "케이블 문제 등 예외 상황으로 이 창을 강제로 닫으시겠습니까?\n\n"
+            "창을 닫은 뒤에도 반드시 'Lock 실행' 탭의 3단계(원본 LUN 0 GPT 복원)를 진행해 주세요.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans == QMessageBox.Yes:
+            self._unlocked_to_close = True
+            self._accept_and_close()
+
+    def _accept_and_close(self) -> None:
+        self._timer.stop()
+        if self._probe and self._probe.isRunning():
+            self._probe.wait(1500)
+        self.accept()
+
+    def reject(self) -> None:
+        if not self._unlocked_to_close:
+            return
+        self._timer.stop()
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        if not self._unlocked_to_close:
+            event.ignore()
+            return
+        self._timer.stop()
+        if self._probe and self._probe.isRunning():
+            self._probe.wait(1500)
+        super().closeEvent(event)
+
+
 class MainWindow(QMainWindow):
     PAGE_TITLES = ["개요", "Unlock", "Lock 준비", "Lock 실행", "설정"]
 
@@ -627,6 +800,7 @@ class MainWindow(QMainWindow):
         self._worker: WorkerThread | None = None
         self._probe_worker: ProbeThread | None = None
         self._job_busy: bool = False
+        self._gpt_restore_pending: bool = False
         self._general_action_buttons: list[QPushButton] = []
         self._unlock_tab_buttons: list[QPushButton] = []
         self._lock_tab_buttons: list[QPushButton] = []
@@ -655,6 +829,20 @@ class MainWindow(QMainWindow):
             self.start_probe()
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        if self._gpt_restore_pending and self.stack.currentIndex() == 3:
+            ans = QMessageBox.warning(
+                self,
+                "원본 GPT 원복(3단계) 미완료",
+                "아직 'Lock 실행' 탭의 3단계(원본 LUN 0 GPT 복원)가 완료되지 않았습니다!\n\n"
+                "임시 proinfo GPT가 태블릿에 남아 있으면 다음 작업 시 혼동이 생길 수 있습니다.\n"
+                "부트로더 잠금 후 반드시 3단계를 실행해 원본 rawdump GPT를 복원해 주세요.\n\n"
+                "그래도 앱을 종료할까요?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ans != QMessageBox.Yes:
+                event.ignore()
+                return
         if self._probe_worker and self._probe_worker.isRunning():
             self._probe_worker.wait(2000)
         stop_bundled_adb_server(self.cfg)
@@ -869,10 +1057,10 @@ class MainWindow(QMainWindow):
         self.lbl_ov_dev_title.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
         self.lbl_ov_edl_port = QLabel("EDL 9008: 감지 안 됨")
         self.lbl_ov_edl_port.setObjectName("DevHeroSub")
+        self.lbl_ov_edl_port.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         dh.addWidget(self.lbl_ov_dev_title)
         dh.addSpacing(14)
-        dh.addWidget(self.lbl_ov_edl_port)
-        dh.addStretch(1)
+        dh.addWidget(self.lbl_ov_edl_port, 1)
         dv.addLayout(dh)
 
         self.lbl_ov_dev_main = QLabel("기기 미연결")
@@ -883,6 +1071,7 @@ class MainWindow(QMainWindow):
             "USB 디버깅(ADB), Fastboot, 또는 EDL 9008 모드로 TB371FC를 연결해 주세요."
         )
         self.lbl_ov_dev_detail.setObjectName("DevHeroSub")
+        self.lbl_ov_dev_detail.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.lbl_ov_dev_detail.setWordWrap(True)
         dv.addWidget(self.lbl_ov_dev_detail)
         col0_v.addWidget(self.card_device, 0)
@@ -934,8 +1123,8 @@ class MainWindow(QMainWindow):
         )
         c_modes.setMinimumHeight(122)
         lbl_modes = QLabel(
-            "• EDL 9008: 전원 종료 → 볼륨 상(+) + USB 연결\n"
-            "• Fastboot: 전원 종료 → 볼륨 하(-) + USB 연결\n"
+            "• EDL 9008: 전원 종료 → 볼륨 상(+) 유지 + USB 연결 (3~5초 유지)\n"
+            "• Fastboot: 전원 종료 → 볼륨 하(-) 유지 + USB 연결\n"
             "• 강제 재부팅: 전원 + 볼륨 하(-) 8~10초 누름"
         )
         lbl_modes.setObjectName("Muted")
@@ -970,12 +1159,15 @@ class MainWindow(QMainWindow):
         q_tools.setSpacing(6)
         btn_q_edl = QPushButton("ADB → EDL")
         btn_q_edl.setObjectName("BtnSoft")
+        btn_q_edl.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         btn_q_edl.clicked.connect(lambda: self._run_simple_adb("reboot_edl", "edl"))
         btn_q_fb = QPushButton("ADB → Fastboot(Bootloader)")
         btn_q_fb.setObjectName("BtnSoft")
+        btn_q_fb.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         btn_q_fb.clicked.connect(lambda: self._run_simple_adb("reboot_bootloader", "bootloader"))
         btn_q_ver = QPushButton("잠금 상태 검증")
         btn_q_ver.setObjectName("BtnSoft")
+        btn_q_ver.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
         btn_q_ver.clicked.connect(self._on_verify)
         self._general_action_buttons.extend([btn_q_edl, btn_q_fb, btn_q_ver])
         q_tools.addWidget(btn_q_edl)
@@ -1166,7 +1358,7 @@ class MainWindow(QMainWindow):
         lbl_edl_guide = QLabel(
             "ADB 접근 불가 시 EDL 9008 수동 진입 방법 (TB371FC)\n"
             "① USB 분리 후 전원 완전 종료 (먹통 시 전원 길게 눌러 강제 종료)\n"
-            "② 볼륨 상(+) 버튼을 누른 채 PC에 USB 연결 → 화면 꺼진 채로 EDL 9008 인식"
+            "② 볼륨 상(+)을 누른 채 USB 연결 후, PC 연결음(3~5초)이 날 때까지 유지 후 떼기"
         )
         lbl_edl_guide.setObjectName("Muted")
         lbl_edl_guide.setWordWrap(True)
@@ -1249,10 +1441,11 @@ class MainWindow(QMainWindow):
         v2.addLayout(h2)
         steps_grid.addWidget(c2, 0, 1)
 
+        self.badge_lock_step3 = _make_step_badge("3단계", blue=True)
         c3, v3 = _make_card(
             "원본 LUN 0 GPT 원복 (EDL 9008)",
-            right_widget=_make_step_badge("3단계", blue=True),
-            desc="잠금 후 언락 경고 없이 부팅되면 전원을 끄고 볼륨 상(+) + USB로 9008에 진입해 원본 GPT를 복원합니다.",
+            right_widget=self.badge_lock_step3,
+            desc="잠금 후 언락 경고 없이 부팅되면 전원을 끄고 볼륨 상(+)을 3~5초 유지하며 USB 연결해 9008로 진입한 뒤 원본 GPT를 복원합니다.",
             compact=True,
         )
         v3.addStretch(1)
@@ -1450,6 +1643,7 @@ class MainWindow(QMainWindow):
         self.lbl_hero.setText(self.PAGE_TITLES[index])
         if 0 <= index < len(self.nav_buttons):
             self.nav_buttons[index].setChecked(True)
+        self._refresh_warning_banner()
 
     def _on_lock_session_changed(self) -> None:
         sel_path = self.cmb_relock_session.currentData() or ""
@@ -1457,9 +1651,15 @@ class MainWindow(QMainWindow):
         if matched and matched.get("has_lun0_gpt"):
             tag = " [DRY-RUN]" if matched.get("dry_run") else ""
             sn_note = "포함됨" if matched.get("has_sn_img") else "없음"
+            if matched.get("gpt_restore_pending"):
+                gpt_note = "임시 proinfo 적용 중 (3단계 원복 필요!)"
+            elif matched.get("gpt_restored"):
+                gpt_note = "원본 복원 완료"
+            else:
+                gpt_note = "확인됨"
             self.lbl_lock_session_info.setText(
                 f"선택됨: {matched['name']}{tag}\n"
-                f"• 파티션 백업: {matched['partition_count']}개   |   LUN 0 GPT: 확인됨   |   sn.img: {sn_note}\n"
+                f"• 파티션 백업: {matched['partition_count']}개   |   LUN 0 GPT: {gpt_note}   |   sn.img: {sn_note}\n"
                 f"• 경로: {matched['path']}"
             )
         else:
@@ -1467,7 +1667,37 @@ class MainWindow(QMainWindow):
                 "유효한 백업 세션(LUN 0 GPT 포함)이 없습니다.\n"
                 "먼저 Unlock 탭 1단계에서 원본 파티션 및 GPT 백업을 완료해 주세요."
             )
+
+        # Update Step 3 restore-pending safeguard state, badge, and top warning banner
+        if matched and matched.get("gpt_restore_pending"):
+            self.badge_lock_step3.setText("3단계 · 원복 필요!")
+            self._repolish(self.badge_lock_step3, "StepBadgeDanger")
+        elif matched and matched.get("gpt_restored"):
+            self.badge_lock_step3.setText("3단계 · 원복 완료")
+            self._repolish(self.badge_lock_step3, "StepBadgeGreen")
+        else:
+            self.badge_lock_step3.setText("3단계")
+            self._repolish(self.badge_lock_step3, "StepBadgeBlue")
+
+        self._gpt_restore_pending = any(s.get("gpt_restore_pending") for s in self.sessions)
+        self._refresh_warning_banner()
         self._update_action_button_states()
+
+    def _refresh_warning_banner(self) -> None:
+        msgs: list[str] = []
+        # Show GPT restore-pending warning banner ONLY on Lock 실행 tab (index 3)
+        if self._gpt_restore_pending and self.stack.currentIndex() == 3:
+            msgs.append(
+                "임시 proinfo GPT가 적용된 상태입니다! 부트로더 잠금 완료 후 반드시 "
+                "3단계(원본 LUN 0 GPT 복원)를 실행해 원본 rawdump를 원복하세요."
+            )
+        if self.last_device.warnings:
+            msgs.extend(self.last_device.warnings)
+        if msgs:
+            self.lbl_device_warn.setText("주의: " + " | ".join(msgs))
+            self.lbl_device_warn.setVisible(True)
+        else:
+            self.lbl_device_warn.setVisible(False)
 
     def _sync_dryrun_button(self, checked: bool) -> None:
         self.btn_dryrun.setText("Dry-Run 켜짐" if checked else "Dry-Run 꺼짐")
@@ -1701,12 +1931,24 @@ class MainWindow(QMainWindow):
         self.last_device = snap
         self.last_edl_devices = edl_devs
 
-        edl_txt = (
+        full_edl_txt = (
             ", ".join(e.get("port") or e.get("name", "") for e in edl_devs)
             if edl_devs
-            else (snap.edl_port or "감지 안 됨")
+            else (snap.edl_port or snap.edl_name or "")
         )
-        self.lbl_ov_edl_port.setText(f"EDL 9008: {edl_txt}")
+        short_ports = [
+            e.get("port", "")
+            for e in edl_devs
+            if e.get("port") and len(str(e.get("port"))) <= 12
+        ]
+        if short_ports:
+            edl_badge = ", ".join(short_ports)
+        elif full_edl_txt:
+            edl_badge = full_edl_txt if len(full_edl_txt) <= 12 else "감지됨 (USB)"
+        else:
+            edl_badge = "감지 안 됨"
+        self.lbl_ov_edl_port.setText(f"EDL 9008: {edl_badge}")
+        self.lbl_ov_edl_port.setToolTip(f"EDL 9008: {full_edl_txt}" if full_edl_txt else "")
 
         if snap.mode == "adb" and snap.is_tb371fc:
             self._apply_device_card_theme("ready")
@@ -1756,11 +1998,7 @@ class MainWindow(QMainWindow):
                 "USB 디버깅이 켜진 ADB, Fastboot, 또는 EDL 9008 모드로 TB371FC를 연결한 뒤 새로고침하세요."
             )
 
-        if snap.warnings:
-            self.lbl_device_warn.setText("주의: " + " | ".join(snap.warnings))
-            self.lbl_device_warn.setVisible(True)
-        else:
-            self.lbl_device_warn.setVisible(False)
+        self._refresh_warning_banner()
 
         # Reflect live ADB stock / veritymode status on Lock 준비 page
         if snap.mode == "adb" and snap.is_tb371fc:
@@ -1851,6 +2089,10 @@ class MainWindow(QMainWindow):
             self.lbl_stock_status.setText(
                 "✓ 순정 ZUI QFIL 플래싱 완료 (persist 보존됨). 태블릿을 순정 ZUI로 1회 정상 부팅하고 USB 디버깅을 켠 뒤 '순정 상태 점검'을 실행하세요."
             )
+        elif name == "lock_execute" and isinstance(result, dict) and not result.get("already_locked"):
+            self.switch_page(3)
+            dlg = PostLockGuideDialog(self.cfg, self)
+            dlg.exec()
         self.start_probe()
 
     def _on_dryrun_toggled(self, checked: bool) -> None:

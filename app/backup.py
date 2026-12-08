@@ -160,6 +160,18 @@ def create_full_backup_session(
         for ent in entries:
             partition_index[ent.name] = (lun, ent)
 
+    if 0 in lun_meta:
+        _, _, lun0_entries = validate_gpt_pair(
+            (session_dir / lun_meta["0"]["main_file"]).read_bytes(),
+            (session_dir / lun_meta["0"]["backup_file"]).read_bytes(),
+        )
+        lun0_names = {e.name for e in lun0_entries}
+        if "rawdump" not in lun0_names and "proinfo" in lun0_names:
+            log(
+                "[WARN] 현재 LUN 0 GPT에 'rawdump' 대신 임시 'proinfo'가 남아 있습니다 "
+                "(이전 Lock 3단계 원복 미완료 상태). Lock 실행 시 자동으로 원본 'rawdump' 복구본을 생성합니다."
+            )
+
     # 2. Dump abl_a and abl_b (for relock compatibility verification)
     abl_files: dict[str, dict] = {}
     for abl_name in ("abl_a", "abl_b"):
@@ -238,6 +250,17 @@ def list_backup_sessions(backups_dir: Path) -> list[dict]:
         try:
             m = json.loads(mpath.read_text(encoding="utf-8"))
             lun0 = m.get("luns", {}).get("0", {})
+            relock_state_path = child / "relock_state.json"
+            relock_prepared = relock_state_path.is_file()
+            gpt_restore_pending = False
+            gpt_restored = False
+            if relock_prepared:
+                try:
+                    rs = json.loads(relock_state_path.read_text(encoding="utf-8"))
+                    gpt_restored = bool(rs.get("restored", False))
+                    gpt_restore_pending = not gpt_restored
+                except Exception:
+                    gpt_restore_pending = True
             sessions.append(
                 {
                     "name": child.name,
@@ -250,7 +273,9 @@ def list_backup_sessions(backups_dir: Path) -> list[dict]:
                     "has_lun0_gpt": bool(lun0.get("main_file") and lun0.get("backup_file")),
                     "has_sn_img": (child / "sn.img").is_file(),
                     "build_fingerprint": m.get("build_fingerprint", ""),
-                    "relock_prepared": (child / "relock_state.json").is_file(),
+                    "relock_prepared": relock_prepared,
+                    "gpt_restore_pending": gpt_restore_pending,
+                    "gpt_restored": gpt_restored,
                 }
             )
         except Exception:
@@ -258,8 +283,15 @@ def list_backup_sessions(backups_dir: Path) -> list[dict]:
     return sessions
 
 
-def verify_session_lun0_backup(session_dir: Path) -> tuple[Path, Path, int, dict]:
-    """Load and cryptographically verify original LUN 0 Primary & Backup GPT in a session."""
+def verify_session_lun0_backup(
+    session_dir: Path, *, allow_proinfo_state: bool = False
+) -> tuple[Path, Path, int, dict]:
+    """Load and cryptographically verify LUN 0 Primary & Backup GPT in a session.
+
+    When allow_proinfo_state=True, accepts a LUN 0 GPT that already has temporary
+    'proinfo' instead of 'rawdump' (e.g., backed up after a prior Lock cycle whose
+    Step 3 GPT restore was skipped) so callers can reconstruct the original 'rawdump' GPT.
+    """
     mpath = session_dir / "backup_manifest.json"
     if not mpath.is_file():
         raise FileNotFoundError(f"backup_manifest.json을 찾을 수 없습니다: {session_dir}")
@@ -279,7 +311,10 @@ def verify_session_lun0_backup(session_dir: Path) -> tuple[Path, Path, int, dict
         raise ValueError("백업된 LUN 0 Backup GPT의 SHA-256 해시가 일치하지 않습니다!")
 
     _, _, entries = validate_gpt_pair(main_path.read_bytes(), bak_path.read_bytes())
-    if not any(e.name == "rawdump" for e in entries):
+    names = {e.name for e in entries}
+    if "rawdump" not in names:
+        if allow_proinfo_state and "proinfo" in names:
+            return main_path, bak_path, int(lun0["backup_start_lba"]), manifest
         raise ValueError("백업된 LUN 0 GPT에 원본 'rawdump' 파티션이 없습니다!")
 
     return main_path, bak_path, int(lun0["backup_start_lba"]), manifest
