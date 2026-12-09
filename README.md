@@ -1,5 +1,13 @@
 # BootloaderMod (TB371FC)
 
+**Windows**
+
+![BootloaderMod Windows 실행 화면](docs/windows_run.png)
+
+**Linux**
+
+![BootloaderMod Linux 실행 화면](docs/linux_run.png)
+
 **Lenovo Xiaoxin Pad Pro 12.7 (2023) — 모델명 `TB371FC` (Snapdragon 870 / SM8250)** 전용 **부트로더 Unlock & Lock 데스크톱 앱**입니다.
 
 - **라이트 모드 네이티브 데스크톱 앱 (PySide6 / Qt 6)**: 브라우저 없이 독립 창으로 실행되며, 상단 중앙 4개 메인 탭(`개요`, `Unlock`, `Lock 준비`, `Lock 실행`)과 우측 상단 설정 아이콘, 하단 **Status Bar + 진행률 표시줄**, 모든 탭에서 동일한 위치·높이로 고정된 **터미널 로그**를 제공합니다.
