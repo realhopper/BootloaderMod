@@ -594,7 +594,6 @@ class BootloaderWorkflows:
         else:
             raise ValueError("실기기 LUN 0 GPT에 'rawdump' 또는 'proinfo' 파티션이 없습니다!")
 
-        # Save relock state BEFORE writing so restore always knows exact restore files & LBA
         state = {
             "prepared_at": datetime.datetime.now().isoformat(),
             "restored": False,
@@ -608,11 +607,10 @@ class BootloaderWorkflows:
             "patch_info": patch_info,
             "abl_check": abl_info,
         }
-        (sdir / "relock_state.json").write_text(
-            json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        state_file = sdir / "relock_state.json"
 
         if already_proinfo_live:
+            state_file.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
             self.progress(100, "임시 proinfo GPT 이미 적용됨 (바로 2단계 진행 가능)")
             self.log(
                 "\n[완료] 실기기 ABL 검증 통과! 이미 임시 proinfo GPT가 적용된 상태이므로 중복 기록을 생략했습니다.\n"
@@ -630,6 +628,9 @@ class BootloaderWorkflows:
         self.progress(85, "임시 proinfo LUN 0 GPT 기록 중...")
         self.log("[EDL 기록] 임시 LUN 0 Primary GPT 기록 중 (sector 0)...")
         self.edl.write_sectors(0, 0, temp_main)
+        # Save relock_state.json only AFTER temporary GPT actually hits disk on the tablet,
+        # so an earlier EDL timeout/failure before sector 0 write never leaves a false pending banner.
+        state_file.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
         self.log(f"[EDL 기록] 임시 LUN 0 Backup GPT 기록 중 (sector {backup_start_lba})...")
         self.edl.write_sectors(0, backup_start_lba, temp_bak)
         self.progress(100, "임시 proinfo GPT 적용 완료")
@@ -731,14 +732,46 @@ class BootloaderWorkflows:
         self.log(f"[EDL 복원] 원본 LUN 0 Backup GPT 기록 중 (sector {backup_start_lba})...")
         self.edl.write_sectors(0, backup_start_lba, orig_bak)
 
+        now_iso = datetime.datetime.now().isoformat()
         if state_path.is_file():
             try:
                 st_upd = json.loads(state_path.read_text(encoding="utf-8"))
                 st_upd["restored"] = True
-                st_upd["restored_at"] = datetime.datetime.now().isoformat()
+                st_upd["restored_at"] = now_iso
                 state_path.write_text(json.dumps(st_upd, indent=2, ensure_ascii=False), encoding="utf-8")
             except Exception:
                 pass
+
+        # Also clear stale pending flags on sibling backup sessions of the same serial,
+        # since the physical tablet's LUN 0 GPT has now been restored to original rawdump.
+        try:
+            cur_manifest = json.loads((sdir / "backup_manifest.json").read_text(encoding="utf-8"))
+            cur_serial = str(cur_manifest.get("serial") or "").strip()
+        except Exception:
+            cur_serial = ""
+        backups_root = sdir.parent
+        if backups_root.is_dir():
+            for sib in backups_root.iterdir():
+                if not sib.is_dir() or sib == sdir:
+                    continue
+                sib_state = sib / "relock_state.json"
+                if not sib_state.is_file():
+                    continue
+                try:
+                    if cur_serial:
+                        sib_m = json.loads((sib / "backup_manifest.json").read_text(encoding="utf-8"))
+                        sib_serial = str(sib_m.get("serial") or "").strip()
+                        if sib_serial and sib_serial != cur_serial:
+                            continue
+                    st_sib = json.loads(sib_state.read_text(encoding="utf-8"))
+                    if not st_sib.get("restored", False):
+                        st_sib["restored"] = True
+                        st_sib["restored_at"] = now_iso
+                        sib_state.write_text(
+                            json.dumps(st_sib, indent=2, ensure_ascii=False), encoding="utf-8"
+                        )
+                except Exception:
+                    pass
 
         self.progress(100, "원본 LUN 0 GPT 복원 완료")
 

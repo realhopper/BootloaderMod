@@ -123,7 +123,7 @@ chmod +x build_linux.sh
 - **강제 재부팅 / EDL 탈출**: **전원 + 볼륨 하(`-`) 8~10초** 길게 누름
 
 ### A. Unlock (백업 → 언락)
-1. **1단계**: ADB 연결(또는 수동 EDL) → **`1. 기기 확인 & 전체 백업 (ADB → EDL)`** (`backups/<시리얼>_<날짜>/`에 LUN 0~5 GPT, 28개 고유 파티션, `abl_a`/`abl_b`, `sn.img` 사본 저장 — `_a`/`_b` 어느 슬롯에서 백업해도 양쪽 슬롯 복구에 모두 사용 가능) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+1. **1단계**: ADB 연결(또는 수동 EDL) → **`1. 기기 확인 & 전체 백업 (ADB → EDL)`** (`backups/<시리얼>_<날짜>/`에 LUN 0~5 GPT, 28개 고유 파티션, `abl_a`/`abl_b`, `sn.img` 사본 저장 — `_a`/`_b` 어느 슬롯에서 백업해도 양쪽 슬롯 복구에 모두 사용 가능) → 완료 팝업에서 **`지금 Android로 재부팅`** 클릭
 2. **2단계**: 개발자 옵션 `OEM 잠금 해제` 활성화 → **`1. ADB → Fastboot(Bootloader)`** → 체크박스 확인 후 **`2. 부트로더 Unlock 실행`** → 태블릿 화면 승인 (재부팅 후 리커버리에서 `Factory data reset` 선택)
 
 ### B. Lock 준비 → Lock 실행 (순정 복구/점검 → 잠금 → 원본 GPT 원복)
@@ -132,9 +132,9 @@ chmod +x build_linux.sh
    - **`1. 순정 상태 점검`** 으로 `ro.boot.veritymode=enforcing` 통과 여부를 확인합니다.
    - 루팅 또는 커스텀 롬 상태라면 순정 ZUI QFIL 펌웨어 폴더를 지정해 **`2. 순정 ZUI 복구 (ADB → EDL)`** 를 실행(`persist` 자동 보존, `enable_efuse` 제외)한 뒤, 순정 ZUI로 1회 정상 부팅해 다시 `1. 순정 상태 점검`을 통과합니다.
    - **`3. Lock 실행으로 →`** 클릭
-1. **Lock 실행 1단계**: **`1단계: ABL 검증 + 임시 GPT 적용 (ADB → EDL)`** (ADB에서 자동으로 EDL 9008 진입 후 실기기 `abl` 검증 → LUN 0 `rawdump`만 임시로 `proinfo` 매핑) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+1. **Lock 실행 1단계**: **`1단계: ABL 검증 + 임시 GPT 적용 (ADB → EDL)`** (ADB에서 자동으로 EDL 9008 진입 후 실기기 `abl` 검증 → LUN 0 `rawdump`만 임시로 `proinfo` 매핑) → 완료 팝업에서 **`지금 Android로 재부팅`** 클릭
 2. **Lock 실행 2단계**: **`1. ADB → Fastboot(Bootloader)`** → 체크박스 확인 후 **`2. fastboot flashing lock 실행`** → 태블릿 화면 `LOCK THE BOOTLOADER` 승인 → 뜨는 안내 창은 순정 부팅 후 ADB 연결(또는 수동 EDL 9008 진입) 시 자동으로 닫힙니다.
-3. **Lock 실행 3단계**: **`3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)`** (ADB에서 자동으로 EDL 9008 진입 후 백업 세션의 원본 LUN 0 GPT `rawdump` 100% 원복) → 완료 팝업에서 **`지금 정상 부팅으로 재부팅`** 클릭
+3. **Lock 실행 3단계**: **`3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)`** (ADB에서 자동으로 EDL 9008 진입 후 백업 세션의 원본 LUN 0 GPT `rawdump` 100% 원복) → 완료 팝업에서 **`지금 Android로 재부팅`** 클릭
 4. **Lock 실행 4단계**: 순정 ZUI 부팅 후 **`2. 최종 잠금 상태 확인`** (`flash.locked=1`, `verifiedbootstate=green`, `veritymode=enforcing`)
 
 > **팁**: EDL 9008 모드를 오래 유지해 통신 타임아웃이 발생하면 자동으로 복구 팝업이 뜹니다. 정상 부팅으로 재시작한 뒤 타임아웃이 발생한 단계부터 다시 진행하세요.

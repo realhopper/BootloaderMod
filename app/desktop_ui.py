@@ -670,7 +670,7 @@ class NextStepRebootDialog(QDialog):
         body_text: str,
         banner_text: str,
         banner_kind: str = "BannerWarn",
-        reboot_btn_text: str = "지금 정상 부팅으로 재부팅",
+        reboot_btn_text: str = "지금 Android로 재부팅",
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -1260,10 +1260,10 @@ class MainWindow(QMainWindow):
         btn_q_fb.clicked.connect(
             lambda: self._run_simple_adb("reboot_bootloader", "bootloader", "ADB → Fastboot(Bootloader)")
         )
-        btn_q_ver = QPushButton("잠금 상태 검증")
+        btn_q_ver = QPushButton("상태 검증")
         btn_q_ver.setObjectName("BtnSoft")
         btn_q_ver.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Fixed)
-        btn_q_ver.clicked.connect(self._on_verify)
+        btn_q_ver.clicked.connect(lambda: self._on_verify("상태 검증"))
         self._general_action_buttons.extend([btn_q_edl, btn_q_fb, btn_q_ver])
         q_tools.addWidget(btn_q_edl)
         q_tools.addWidget(btn_q_fb)
@@ -1330,9 +1330,9 @@ class MainWindow(QMainWindow):
         self.btn_unlock_backup = QPushButton("1. 기기 확인 && 전체 백업 (ADB → EDL)")
         self.btn_unlock_backup.setObjectName("BtnBlue")
         self.btn_unlock_backup.clicked.connect(self._on_unlock_backup)
-        self.btn_unlock_edl = QPushButton("2. 정상 부팅 (EDL → Android)")
+        self.btn_unlock_edl = QPushButton("2. Android 재부팅")
         self.btn_unlock_edl.setObjectName("BtnSoft")
-        self.btn_unlock_edl.clicked.connect(lambda: self._on_reboot_to_system("2. 정상 부팅 (EDL → Android)"))
+        self.btn_unlock_edl.clicked.connect(lambda: self._on_reboot_to_system("2. Android 재부팅"))
         self._unlock_tab_buttons.extend([self.btn_unlock_backup, self.btn_unlock_edl])
         a1.addWidget(self.btn_unlock_backup)
         a1.addWidget(self.btn_unlock_edl)
@@ -1561,18 +1561,18 @@ class MainWindow(QMainWindow):
         c4, v4 = _make_card(
             "최종 잠금 상태 검증",
             right_widget=_make_step_badge("4단계"),
-            desc="EDL/Fastboot에서 정상 Android(ZUI)로 재부팅한 뒤 unlocked: no, verifiedbootstate: green 상태를 확인합니다.",
+            desc="EDL/Fastboot에서 Android로 재부팅한 뒤 ADB 연결 상태에서 unlocked: no, verifiedbootstate: green 상태를 확인합니다.",
             compact=True,
         )
         v4.addStretch(1)
         h4 = QHBoxLayout()
         h4.setSpacing(8)
-        self.btn_lock_fbr = QPushButton("1. 정상 부팅 (Android로 재부팅)")
+        self.btn_lock_fbr = QPushButton("1. Android 재부팅")
         self.btn_lock_fbr.setObjectName("BtnSoft")
-        self.btn_lock_fbr.clicked.connect(lambda: self._on_reboot_to_system("1. 정상 부팅 (Android로 재부팅)"))
+        self.btn_lock_fbr.clicked.connect(lambda: self._on_reboot_to_system("1. Android 재부팅"))
         self.btn_lock_verify = QPushButton("2. 최종 잠금 상태 확인")
         self.btn_lock_verify.setObjectName("BtnBlack")
-        self.btn_lock_verify.clicked.connect(self._on_verify)
+        self.btn_lock_verify.clicked.connect(lambda: self._on_verify("2. 최종 잠금 상태 확인"))
         self._lock_tab_buttons.extend([self.btn_lock_fbr, self.btn_lock_verify])
         h4.addWidget(self.btn_lock_fbr)
         h4.addWidget(self.btn_lock_verify)
@@ -1778,7 +1778,7 @@ class MainWindow(QMainWindow):
             self.badge_lock_step3.setText("3단계")
             self._repolish(self.badge_lock_step3, "StepBadgeBlue")
 
-        self._gpt_restore_pending = any(s.get("gpt_restore_pending") for s in self.sessions)
+        self._gpt_restore_pending = bool(matched and matched.get("gpt_restore_pending"))
         self._refresh_warning_banner()
         self._update_action_button_states()
 
@@ -2179,7 +2179,7 @@ class MainWindow(QMainWindow):
         body_text: str,
         banner_text: str,
         banner_kind: str = "BannerWarn",
-        reboot_btn_text: str = "지금 정상 부팅으로 재부팅",
+        reboot_btn_text: str = "지금 Android로 재부팅",
     ) -> bool:
         dlg = NextStepRebootDialog(
             window_title=window_title,
@@ -2191,7 +2191,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         if dlg.exec() == QDialog.Accepted:
-            self._on_reboot_to_system("정상 부팅 재시작 (팝업 실행)")
+            self._on_reboot_to_system("재부팅 (팝업 실행)")
             return True
         return False
 
@@ -2218,13 +2218,13 @@ class MainWindow(QMainWindow):
                     body_text=(
                         f"실행 단계: {feat}\n\n"
                         "EDL 9008 모드를 오래 유지하거나 USB 통신이 꼬이면 Sahara/Firehose 응답이 멈출 수 있습니다.\n"
-                        "아래 버튼으로 태블릿을 한 번 정상 부팅(Android)시켜 EDL 상태를 초기화한 뒤,\n"
+                        "아래 버튼으로 태블릿을 한 번 Android로 재부팅해 EDL 상태를 초기화한 뒤,\n"
                         f"타임아웃이 발생한 [{feat}] 단계부터 다시 진행해 주세요.\n"
                         "(명령어로 재부팅되지 않으면 태블릿의 전원 + 볼륨 하(-) 버튼을 8~10초 길게 눌러 강제 재부팅하세요.)"
                     ),
                     banner_text=f"오류 상세: {str(result)[:220]}",
                     banner_kind="BannerDanger",
-                    reboot_btn_text="지금 정상 부팅으로 재부팅",
+                    reboot_btn_text="지금 Android로 재부팅",
                 )
             else:
                 QMessageBox.critical(
@@ -2257,10 +2257,10 @@ class MainWindow(QMainWindow):
                 body_text=(
                     "현재 태블릿은 EDL 9008 모드에 머물러 있습니다.\n"
                     "다음 2단계(Unlock)는 Fastboot(Bootloader) 모드에서 진행해야 합니다.\n\n"
-                    "아래 버튼을 눌러 태블릿을 먼저 정상 부팅(Android)시킨 뒤,\n"
+                    "아래 버튼을 눌러 태블릿을 먼저 Android로 재부팅한 뒤,\n"
                     "ADB가 연결되면 Unlock 2단계의 '1. ADB → Fastboot(Bootloader)' 버튼으로 손쉽게 진입하세요."
                 ),
-                banner_text="버튼을 누르면 팝업이 닫히고 즉시 정상 부팅 명령을 전송합니다.",
+                banner_text="버튼을 누르면 팝업이 닫히고 즉시 Android 재부팅 명령을 전송합니다.",
                 banner_kind="BannerSuccess",
             )
         elif name == "lock_prepare" and not self.cfg.dry_run:
@@ -2270,10 +2270,10 @@ class MainWindow(QMainWindow):
                 body_text=(
                     "현재 태블릿은 EDL 9008 모드에 머물러 있습니다.\n"
                     "다음 2단계(fastboot flashing lock)는 Fastboot(Bootloader) 모드에서 진행해야 합니다.\n\n"
-                    "아래 버튼을 눌러 먼저 정상 부팅(Android)으로 재시작한 뒤,\n"
+                    "아래 버튼을 눌러 먼저 Android로 재부팅한 뒤,\n"
                     "ADB가 연결되면 Lock 2단계의 '1. ADB → Fastboot(Bootloader)' → '2. fastboot flashing lock 실행' 순으로 진행하세요."
                 ),
-                banner_text="버튼을 누르면 팝업이 닫히고 즉시 정상 부팅 명령을 전송합니다.",
+                banner_text="버튼을 누르면 팝업이 닫히고 즉시 Android 재부팅 명령을 전송합니다.",
                 banner_kind="BannerSuccess",
             )
         elif name == "lock_execute" and isinstance(result, dict) and not result.get("already_locked"):
@@ -2286,10 +2286,10 @@ class MainWindow(QMainWindow):
                 heading="원본 LUN 0 GPT(rawdump) 복원이 100% 완료되었습니다!",
                 body_text=(
                     "현재 태블릿은 EDL 9008 모드에 머물러 있습니다.\n"
-                    "아래 버튼을 눌러 순정 ZUI(Android)로 정상 부팅한 뒤,\n"
+                    "아래 버튼을 눌러 순정 ZUI(Android)로 재부팅한 뒤,\n"
                     "4단계의 '2. 최종 잠금 상태 확인' 버튼으로 locked=1 · green · enforcing 상태를 검증하세요."
                 ),
-                banner_text="버튼을 누르면 팝업이 닫히고 즉시 정상 부팅 명령을 전송합니다.",
+                banner_text="버튼을 누르면 팝업이 닫히고 즉시 Android 재부팅 명령을 전송합니다.",
                 banner_kind="BannerSuccess",
             )
 
@@ -2471,17 +2471,17 @@ class MainWindow(QMainWindow):
             feature_name="3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)",
         )
 
-    def _on_verify(self) -> None:
+    def _on_verify(self, feature_name: str = "상태 검증") -> None:
         self._start_job(
             "verify",
             lambda log, prog: (
                 prog(50, "부트로더 잠금 / Verified Boot 상태 조회 중..."),
                 BootloaderWorkflows(self.cfg, log=log, progress=prog).verify_device(),
             )[1],
-            feature_name="최종 잠금 상태 확인",
+            feature_name=feature_name,
         )
 
-    def _on_reboot_to_system(self, feature_name: str = "정상 부팅 (Android로 재부팅)") -> None:
+    def _on_reboot_to_system(self, feature_name: str = "Android 재부팅") -> None:
         port = self.ed_relock_port.text().strip() or self.ed_unlock_port.text().strip()
         self._start_job(
             "reboot_to_system",
