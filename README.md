@@ -2,14 +2,15 @@
 
 **Lenovo Xiaoxin Pad Pro 12.7 (2023) — 모델명 `TB371FC` (Snapdragon 870 / SM8250)** 전용 **부트로더 Unlock & Lock 데스크톱 앱**입니다.
 
-- **라이트 모드 네이티브 데스크톱 앱 (PySide6 / Qt 6)**: 브라우저 없이 독립 창으로 실행되며, 상단 5개 탭(`개요`, `Unlock`, `Lock 준비`, `Lock 실행`, `설정`), 하단 **Status Bar + 진행률 표시줄**, 모든 탭에서 동일한 위치·높이로 고정된 **터미널 로그**를 제공합니다.
+- **라이트 모드 네이티브 데스크톱 앱 (PySide6 / Qt 6)**: 브라우저 없이 독립 창으로 실행되며, 상단 중앙 4개 메인 탭(`개요`, `Unlock`, `Lock 준비`, `Lock 실행`)과 우측 상단 설정 아이콘, 하단 **Status Bar + 진행률 표시줄**, 모든 탭에서 동일한 위치·높이로 고정된 **터미널 로그**를 제공합니다.
 - **세션 로그 누적 및 종료 시 자동 보관 (`last_run.log` → `log/`)**: 앱 실행 중 수행한 모든 작업(현재 탭·기능명 포함)을 실행 폴더의 `last_run.log`에 누적 기록하고, 앱을 종료할 때 `log/BootloaderMod_YYYYMMDD-HHMMSS.log`로 자동 보관한 뒤 `last_run.log`를 초기화합니다.
-- **EDL / Fastboot 자동 재부팅 안내 및 안전장치**: EDL 작업 완료 후 또는 EDL 타임아웃 발생 시 원클릭 정상 부팅 팝업을 제공하며, Lock 2단계 완료 직후에는 3단계(`rawdump` 원복) 누락을 방지하는 ADB/EDL 연결 대기 안내 창을 표시합니다.
+- **EDL / Fastboot 자동 재부팅 안내 및 안전장치**: EDL 작업 완료 후 또는 EDL 타임아웃 발생 시 원클릭 Android 재부팅 팝업을 제공하며, Lock 2단계 완료 직후에는 3단계(`rawdump` 원복) 누락을 방지하는 ADB/EDL 연결 대기 안내 창을 표시합니다.
 - **오픈소스 필수 바이너리 기본 포함 (`tools/`)**: Google Android Platform-Tools(`adb`, `fastboot`)와 `qualcomm/qdl` v2.9.1(Linux / Windows 공용)이 프로젝트의 `tools/` 폴더에 포함되어 있으며, **빌드 시 단일 실행 파일 내부로 자동 패키징**됩니다.
 - **Unlock / Lock 분리 실행**
   - **Unlock**: 연결 기기 모델(`TB371FC`) 확인 → **LUN 0~5 GPT + 28개 기기 고유 파티션 + `abl_a/abl_b` + `sn.img` 사본 백업** → `sn.img` 기반 Fastboot 언락
   - **Lock 준비**: 백업 세션 선택 → 순정 상태 점검(`veritymode=enforcing`) 및 필요 시 **순정 ZUI QFIL 펌웨어 복구 (EDL 9008 · `persist` 자동 보존, `enable_efuse` 제외)**
   - **Lock 실행**: 실기기 `abl` 검증 → 임시 `proinfo` LUN 0 GPT 적용 → `fastboot flashing lock` → **원본 LUN 0 GPT(`rawdump`) 100% 원복** → 최종 `unlocked: no` / `verifiedbootstate: green` 검증
+- **UI 디자인 참고**: 라이트 모드 대시보드 레이아웃 및 카드 디자인은 [AI Voice Dictation SaaS Dashboard UI (Dribbble)](https://dribbble.com/shots/27951168-AI-Voice-Dictation-SaaS-Dashboard-UI)에서 영감을 받아 참고했습니다.
 
 > **주의 (필독)**
 > - 이 앱은 **TB371FC (2023 / SM8250)** 전용입니다. 다른 모델에 절대 사용하지 마세요.
@@ -137,7 +138,7 @@ chmod +x build_linux.sh
 3. **Lock 실행 3단계**: **`3단계: 원본 LUN 0 GPT 복원 (ADB → EDL)`** (ADB에서 자동으로 EDL 9008 진입 후 백업 세션의 원본 LUN 0 GPT `rawdump` 100% 원복) → 완료 팝업에서 **`지금 Android로 재부팅`** 클릭
 4. **Lock 실행 4단계**: 순정 ZUI 부팅 후 **`2. 최종 잠금 상태 확인`** (`flash.locked=1`, `verifiedbootstate=green`, `veritymode=enforcing`)
 
-> **팁**: EDL 9008 모드를 오래 유지해 통신 타임아웃이 발생하면 자동으로 복구 팝업이 뜹니다. 정상 부팅으로 재시작한 뒤 타임아웃이 발생한 단계부터 다시 진행하세요.
+> **팁**: EDL 9008 모드를 오래 유지해 통신 타임아웃이 발생하면 자동으로 복구 팝업이 뜹니다. Android로 재부팅한 뒤 타임아웃이 발생한 단계부터 다시 진행하세요.
 
 ---
 

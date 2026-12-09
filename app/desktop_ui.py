@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
-from PySide6.QtCore import QPointF, Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -287,7 +288,7 @@ QPushButton#NavPill {
     background-color: #f3f4f6;
     color: #4b5563;
     border: 1px solid #f3f4f6;
-    border-radius: 17px;
+    border-radius: 18px;
     min-height: 34px;
     max-height: 34px;
     min-width: 78px;
@@ -305,16 +306,35 @@ QPushButton#NavPill:checked {
     border: 1px solid #111827;
     color: #ffffff;
 }
+QPushButton#NavIconBtn {
+    background-color: #f3f4f6;
+    color: #374151;
+    border: 1px solid #f3f4f6;
+    border-radius: 18px;
+    min-width: 34px;
+    max-width: 34px;
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0px;
+}
+QPushButton#NavIconBtn:hover {
+    background-color: #e5e7eb;
+    border: 1px solid #e5e7eb;
+}
+QPushButton#NavIconBtn:checked {
+    background-color: #111827;
+    border: 1px solid #111827;
+}
 
-/* Unified Standard Action Buttons (identical geometry across ALL tabs) */
+/* Unified Pill Action Buttons (shape unified with NavPill across ALL tabs) */
 QPushButton#BtnBlack {
     background-color: #111827;
     color: #ffffff;
     border: 1px solid #111827;
-    border-radius: 10px;
+    border-radius: 19px;
     min-height: 36px;
     max-height: 36px;
-    padding: 0px 16px;
+    padding: 0px 18px;
     font-size: 13px;
     font-weight: 400;
 }
@@ -330,10 +350,10 @@ QPushButton#BtnBlue {
     background-color: #3b5bfd;
     color: #ffffff;
     border: 1px solid #3b5bfd;
-    border-radius: 10px;
+    border-radius: 19px;
     min-height: 36px;
     max-height: 36px;
-    padding: 0px 16px;
+    padding: 0px 18px;
     font-size: 13px;
     font-weight: 400;
 }
@@ -349,10 +369,10 @@ QPushButton#BtnDanger {
     background-color: #dc2626;
     color: #ffffff;
     border: 1px solid #dc2626;
-    border-radius: 10px;
+    border-radius: 19px;
     min-height: 36px;
     max-height: 36px;
-    padding: 0px 16px;
+    padding: 0px 18px;
     font-size: 13px;
     font-weight: 400;
 }
@@ -368,10 +388,10 @@ QPushButton#BtnSoft {
     background-color: #f3f4f6;
     color: #1f2937;
     border: 1px solid #f3f4f6;
-    border-radius: 10px;
+    border-radius: 19px;
     min-height: 36px;
     max-height: 36px;
-    padding: 0px 14px;
+    padding: 0px 16px;
     font-size: 13px;
     font-weight: 400;
 }
@@ -383,15 +403,15 @@ QPushButton#BtnSoft:disabled {
     color: #9ca3af;
 }
 
-/* Unified Compact Utility Buttons */
+/* Unified Compact Utility Pill Buttons */
 QPushButton#BtnSmall {
     background-color: #f3f4f6;
     color: #374151;
     border: 1px solid #f3f4f6;
-    border-radius: 8px;
+    border-radius: 15px;
     min-height: 28px;
     max-height: 28px;
-    padding: 0px 12px;
+    padding: 0px 14px;
     font-size: 12px;
     font-weight: 400;
 }
@@ -408,10 +428,10 @@ QPushButton#BtnDarkGhost {
     background-color: #1f2937;
     color: #d1d5db;
     border: 1px solid #374151;
-    border-radius: 8px;
+    border-radius: 14px;
     min-height: 26px;
     max-height: 26px;
-    padding: 0px 10px;
+    padding: 0px 12px;
     font-size: 11.5px;
     font-weight: 400;
 }
@@ -587,6 +607,59 @@ class ProbeThread(QThread):
         snap = AdbFastbootClient(self.cfg).probe_device()
         edl = detect_edl_devices()
         self.probed.emit(snap, edl)
+
+
+def _render_gear_pixmap(color_hex: str, size: int = 18) -> QPixmap:
+    """Render an antialiased crisp minimal gear icon at 2x DPR (cross-platform, no QtSvg)."""
+    dpr = 2
+    px = size * dpr
+    img = QImage(px, px, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.transparent)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.scale(dpr, dpr)
+    cx = cy = size / 2.0
+    pen = QPen(QColor(color_hex), 1.55, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+    teeth = 8
+    r_outer = size * 0.41
+    r_inner = size * 0.295
+    path = QPainterPath()
+    pts: list[QPointF] = []
+    step = (2.0 * math.pi) / teeth
+    for i in range(teeth):
+        a0 = i * step - step * 0.20
+        a1 = i * step + step * 0.20
+        a2 = i * step + step * 0.34
+        a3 = (i + 1) * step - step * 0.34
+        pts.append(QPointF(cx + r_outer * math.cos(a0), cy + r_outer * math.sin(a0)))
+        pts.append(QPointF(cx + r_outer * math.cos(a1), cy + r_outer * math.sin(a1)))
+        pts.append(QPointF(cx + r_inner * math.cos(a2), cy + r_inner * math.sin(a2)))
+        pts.append(QPointF(cx + r_inner * math.cos(a3), cy + r_inner * math.sin(a3)))
+    path.moveTo(pts[0])
+    for pt in pts[1:]:
+        path.lineTo(pt)
+    path.closeSubpath()
+    p.drawPath(path)
+
+    r_hole = size * 0.145
+    p.drawEllipse(QPointF(cx, cy), r_hole, r_hole)
+    p.end()
+
+    pix = QPixmap.fromImage(img)
+    pix.setDevicePixelRatio(float(dpr))
+    return pix
+
+
+def _make_settings_icon() -> QIcon:
+    icon = QIcon()
+    icon.addPixmap(_render_gear_pixmap("#374151"), QIcon.Normal, QIcon.Off)
+    icon.addPixmap(_render_gear_pixmap("#111827"), QIcon.Active, QIcon.Off)
+    icon.addPixmap(_render_gear_pixmap("#ffffff"), QIcon.Normal, QIcon.On)
+    icon.addPixmap(_render_gear_pixmap("#ffffff"), QIcon.Active, QIcon.On)
+    return icon
 
 
 def _make_card(
@@ -1007,24 +1080,31 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(24, 12, 24, 12)
         h.setSpacing(12)
 
-        bv = QVBoxLayout()
+        # Left brand wrapper (fixed balancing width so center 4 tabs stay truly dead-center)
+        left_wrap = QWidget()
+        left_wrap.setObjectName("TransparentPane")
+        left_wrap.setFixedWidth(210)
+        bv = QVBoxLayout(left_wrap)
+        bv.setContentsMargins(0, 0, 0, 0)
         bv.setSpacing(1)
         bt = QLabel(__app_name__)
         bt.setObjectName("BrandTitle")
-        bs = QLabel(f"Lenovo TB371FC · v{__version__}")
+        sub_txt = f"Lenovo TB371FC · v{__version__}" + (" · DRY-RUN" if self.cfg.dry_run else "")
+        bs = QLabel(sub_txt)
         bs.setObjectName("BrandSub")
         bv.addWidget(bt)
         bv.addWidget(bs)
-        h.addLayout(bv)
+        h.addWidget(left_wrap)
 
         h.addStretch(1)
 
+        # Center 4 main pill tabs: 개요, Unlock, Lock 준비, Lock 실행
         self.nav_group = QButtonGroup(self)
         self.nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
         pill_row = QHBoxLayout()
         pill_row.setSpacing(8)
-        for idx, name in enumerate(self.PAGE_TITLES):
+        for idx, name in enumerate(self.PAGE_TITLES[:4]):
             btn = QPushButton(name)
             btn.setObjectName("NavPill")
             btn.setCheckable(True)
@@ -1038,14 +1118,27 @@ class MainWindow(QMainWindow):
 
         h.addStretch(1)
 
-        self.btn_dryrun = QPushButton("Dry-Run 꺼짐")
-        self.btn_dryrun.setObjectName("BtnSmall")
-        self.btn_dryrun.setCheckable(True)
-        self.btn_dryrun.setChecked(self.cfg.dry_run)
-        self.btn_dryrun.setToolTip("켜두면 실제 기기에 쓰지 않고 CLI 흐름만 모의 실행합니다.")
-        self.btn_dryrun.toggled.connect(self._on_dryrun_toggled)
-        self._sync_dryrun_button(self.cfg.dry_run)
-        h.addWidget(self.btn_dryrun)
+        # Right wrapper (matching fixed width) with circular Settings gear button at far right
+        right_wrap = QWidget()
+        right_wrap.setObjectName("TransparentPane")
+        right_wrap.setFixedWidth(210)
+        rh = QHBoxLayout(right_wrap)
+        rh.setContentsMargins(0, 0, 0, 0)
+        rh.setSpacing(0)
+        rh.addStretch(1)
+
+        self.btn_settings = QPushButton("")
+        self.btn_settings.setObjectName("NavIconBtn")
+        self.btn_settings.setCheckable(True)
+        self.btn_settings.setIcon(_make_settings_icon())
+        self.btn_settings.setIconSize(QSize(18, 18))
+        self.btn_settings.setToolTip("설정")
+        self.btn_settings.setAccessibleName("설정")
+        self.btn_settings.clicked.connect(lambda _checked=False: self.switch_page(4))
+        self.nav_group.addButton(self.btn_settings, 4)
+        self.nav_buttons.append(self.btn_settings)
+        rh.addWidget(self.btn_settings)
+        h.addWidget(right_wrap)
         return nav
 
     def _path_picker_row(
@@ -1348,6 +1441,13 @@ class MainWindow(QMainWindow):
             compact=True,
         )
         c2.setMinimumWidth(460)
+        lbl_unlock_note = QLabel(
+            "안내: Unlock 승인 후 1회 재부팅되어 리커버리 화면이 나타나면, "
+            "볼륨 버튼으로 'Factory data reset'을 선택해 공장 초기화를 진행하세요."
+        )
+        lbl_unlock_note.setObjectName("BannerDanger")
+        lbl_unlock_note.setWordWrap(True)
+        v2.addWidget(lbl_unlock_note)
         v2.addWidget(QLabel("완료된 백업 세션 확인"))
         self.cmb_unlock_session = QComboBox()
         v2.addWidget(self.cmb_unlock_session)
@@ -1797,9 +1897,6 @@ class MainWindow(QMainWindow):
             self.lbl_device_warn.setVisible(True)
         else:
             self.lbl_device_warn.setVisible(False)
-
-    def _sync_dryrun_button(self, checked: bool) -> None:
-        self.btn_dryrun.setText("Dry-Run 켜짐" if checked else "Dry-Run 꺼짐")
 
     def append_log_raw(self, formatted_lines: str) -> None:
         self.txt_log.appendPlainText(formatted_lines)
@@ -2296,15 +2393,6 @@ class MainWindow(QMainWindow):
         if not reboot_started:
             self.start_probe()
 
-    def _on_dryrun_toggled(self, checked: bool) -> None:
-        self.cfg.dry_run = bool(checked)
-        self._sync_dryrun_button(checked)
-        save_config(self.cfg)
-        self._set_status(
-            f"시뮬레이션(Dry-Run) 모드 {'켜짐' if checked else '꺼짐'}",
-            dot_color="#f59e0b" if checked else "#9ca3af",
-        )
-
     def _run_simple_adb(self, job_name: str, target: str, feature_name: str = "") -> None:
         self._start_job(
             job_name,
@@ -2344,7 +2432,9 @@ class MainWindow(QMainWindow):
         ans = QMessageBox.question(
             self,
             "부트로더 Unlock 확인",
-            "부트로더 Unlock을 실행하면 내부 데이터가 공장 초기화됩니다. 계속할까요?",
+            "부트로더 Unlock을 실행하면 내부 데이터가 공장 초기화됩니다.\n\n"
+            "※ 승인 후 1회 재부팅되어 리커버리 화면이 나타나면, 볼륨 버튼으로 'Factory data reset'을 진행해 주세요.\n\n"
+            "계속할까요?",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )
@@ -2504,8 +2594,7 @@ class MainWindow(QMainWindow):
 def launch_desktop_ui(*, dry_run: bool = False) -> int:
     ensure_app_directories()
     cfg = load_config()
-    if dry_run:
-        cfg.dry_run = True
+    cfg.dry_run = bool(dry_run)
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")

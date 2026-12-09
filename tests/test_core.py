@@ -1035,7 +1035,10 @@ class TestDesktopGuiSmoke(unittest.TestCase):
                 self.assertFalse(hasattr(win, "lbl_sn_banner"))
                 self.assertFalse(hasattr(win, "chk_allow_digest"))
                 self.assertEqual(win.ed_unlock_sn.text(), str(sn))
-                self.assertTrue(win.btn_dryrun.isChecked())
+                self.assertTrue(win.cfg.dry_run)
+                self.assertFalse(hasattr(win, "btn_dryrun"))
+                self.assertTrue(hasattr(win, "btn_settings"))
+                self.assertIs(win.nav_buttons[4], win.btn_settings)
                 # Terminal panel is permanently open
                 self.assertFalse(win.terminal_panel.isHidden())
 
