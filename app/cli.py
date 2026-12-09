@@ -89,12 +89,21 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .desktop_ui import launch_desktop_ui
         except ImportError as exc:
-            print(
-                "[ERROR] 데스크톱 UI 모듈(PySide6)이 설치되어 있지 않습니다.\n"
-                "  설치 방법: ./build_linux.sh (또는 pip install PySide6-Essentials)\n"
-                f"  상세 오류: {exc}",
-                file=sys.stderr,
-            )
+            if getattr(sys, "frozen", False):
+                print(
+                    "[ERROR] 내장된 데스크톱 UI(PySide6/Qt6) 공유 라이브러리를 불러오지 못했습니다.\n"
+                    "  원인: 시스템 glibc/Qt 런타임 버전 불일치 또는 필수 시스템 라이브러리 누락\n"
+                    "  해결: ./build_linux.sh 로 현재 OS에서 직접 빌드하거나 시스템 라이브러리를 확인해 주세요.\n"
+                    f"  상세 오류: {exc}",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "[ERROR] 데스크톱 UI 모듈(PySide6)이 설치되어 있지 않습니다.\n"
+                    "  설치 방법: ./build_linux.sh (또는 pip install PySide6-Essentials)\n"
+                    f"  상세 오류: {exc}",
+                    file=sys.stderr,
+                )
             return 1
         return launch_desktop_ui(dry_run=bool(args.dry_run))
 

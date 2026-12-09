@@ -18,6 +18,7 @@
   - **Unlock**: 연결 기기 모델(`TB371FC`) 확인 → **LUN 0~5 GPT + 28개 기기 고유 파티션 + `abl_a/abl_b` + `sn.img` 사본 백업** → `sn.img` 기반 Fastboot 언락
   - **Lock 준비**: 백업 세션 선택 → 순정 상태 점검(`veritymode=enforcing`) 및 필요 시 **순정 ZUI QFIL 펌웨어 복구 (EDL 9008 · `persist` 자동 보존, `enable_efuse` 제외)**
   - **Lock 실행**: 실기기 `abl` 검증 → 임시 `proinfo` LUN 0 GPT 적용 → `fastboot flashing lock` → **원본 LUN 0 GPT(`rawdump`) 100% 원복** → 최종 `unlocked: no` / `verifiedbootstate: green` 검증
+- **실행 확인 환경**: **Windows 11**, **Ubuntu 24.04 LTS** 실기기(`TB371FC`) 환경에서 Unlock / Lock 전체 동작 확인 완료
 - **UI 디자인 참고**: 라이트 모드 대시보드 레이아웃 및 카드 디자인은 [AI Voice Dictation SaaS Dashboard UI (Dribbble)](https://dribbble.com/shots/27951168-AI-Voice-Dictation-SaaS-Dashboard-UI)에서 영감을 받아 참고했습니다.
 
 > **주의 (필독)**
